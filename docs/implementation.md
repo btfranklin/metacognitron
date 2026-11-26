@@ -1,0 +1,175 @@
+# Implementation and acceptance
+
+From the project root, the source document is `../../docs/CONTEXT_LANGUAGE_MODELS.md`
+in the Development docs library.
+This project implements the context editing harness and a coding swarm. It does not change model weights or inference caches.
+
+## Required evidence
+
+- The CLM module can run with a fake provider. An accepted edit changes the next request.
+- Protected user instructions survive edits. Invalid edits leave the last valid state.
+- Original tool results remain retrievable. Tool calls and results form valid request pairs.
+- Checkpoints preserve context, log position, and outcomes. Unknown actions do not run again.
+- Every model call has a usage and price record. Unknown charges remain unknown.
+- Agents can read, search, edit, patch, and run commands in the selected workspace.
+- Agent messages arrive before the next request. Pause, resume, and cancel affect real tasks.
+- Shared context has ownership and conflict checks. Workspace writes are serialized.
+- The interface shows agents as 3D polygonal forms, shared context inside a lit column, and events as links.
+- Clicking an agent opens message and task controls. Users can inspect context, activity, and expenses.
+- Desktop and narrow viewports work. Keyboard controls and reduced motion are available.
+- Offline tests and a live model coding task prove the complete path.
+
+## Module contract
+
+The public CLM API uses these records:
+
+```python
+ToolCall(id: str, name: str, arguments: dict)
+Usage(input_tokens: int, output_tokens: int, cached_input_tokens: int = 0,
+      cache_write_tokens: int = 0)
+ModelRequest(instructions: str, input: list[dict], tools: list[dict],
+             max_output_tokens: int, model: str)
+ModelReply(id: str, text: str, calls: list[ToolCall], usage: Usage,
+           output: list[dict], model: str, service_tier: str = "default",
+           status: str = "completed", raw_usage: dict | None = None)
+Limits(context_tokens: int = 24000, output_tokens: int = 4096,
+       max_calls: int = 80, max_seconds: float = 1800,
+       max_cost_usd: Decimal = Decimal("2"), max_invalid_edits: int = 5)
+```
+
+`Provider.complete(request)` is asynchronous. It returns a `ModelReply`.
+`Engine(run_id, agent_id, task, provider, store, ledger, tools, limits, model, on_event=None)`
+owns a `Context` and can run one turn with `await engine.step()`. Task tools expose
+`definitions()` and asynchronous `execute(name, arguments, call_id)`.
+Optional `request_observations` and `completion_guard` callbacks supply current runtime
+facts and hold a proposed final result when assigned work is still pending. The core does
+not import swarm code. Runtime facts stay outside editable context and count in the full
+request budget. The original request keeps the snapshot that the model received.
+The engine adds `read_context`, `edit_context`, and `read_artifact` tools.
+`engine.steer(text)` adds a protected user correction. `engine.checkpoint()` saves state.
+`Engine.resume(...)` restores a saved run. `engine.done`, `engine.result`, and
+`engine.calls_used` describe its progress. Events use `(kind, payload)` callbacks.
+
+`RunStore(root)` saves immutable events and complete tool outputs. It exposes
+`save_artifact(text) -> str`, `read_artifact(reference, offset=0, limit=12000) -> str`,
+`append(kind, payload)`, and checkpoint methods.
+`ExpenseLedger(path)` records priced model usage, supports a run/agent summary and exports.
+The frontend API contract is stored in `docs/web-api.md`.
+
+## Runtime state
+
+The core imports no swarm or web code. Providers and task tools can be replaced with test doubles.
+Each request uses protected host rules, user instructions, the current working Markdown,
+and one native tool exchange. Working Markdown is labelled as an untrusted observation.
+The host checks native call IDs and arguments before executing a task tool.
+
+Completed exchanges become source-labelled observations. Complete originals remain saved.
+Context reads and edit receipts do not copy the context into itself. `edit_context` accepts
+a full replacement or an exact substring change. It checks the revision, structure, references,
+and full next-request budget. A rejected edit keeps the last valid state.
+The receipt includes the new revision and token estimates. Budget validation uses the
+actual receipt and artifact hash. It does not reserve a temporary full-size tool result.
+Observation fitting builds one request and adjusts its result preview in place.
+
+Checkpoints save host rules, protected and working context, the current native exchange,
+counts, elapsed time, action-result references, and the log position. Large results stay in
+the artifact store. Resume checks run and agent identity and recovers later user corrections.
+A completed call ID returns its saved result. An unknown outcome is never run again.
+Newer action or response state beyond a checkpoint stops resume so it cannot restore stale state.
+At startup, the swarm reconciles requests from every saved run with the expense ledger.
+A request with no saved outcome adds an unknown cost record and prevents new spending.
+Complete replies restore known usage without duplicate charges. A corrupt or incomplete
+JSONL record stops reads and writes. The original bytes remain available for inspection.
+
+The provider sends `store=false`, disables automatic truncation, and preserves the current
+opaque reasoning data. It does not use a stored server conversation. Token counts use a verified
+local tokenizer cache, or UTF-8 bytes when that cache is absent. Framing and output reserves
+are included. Counts remain estimates; actual API usage is stored separately.
+
+## Swarm and interface
+
+Agents run separate asynchronous engines. A shared SQLite board checks ownership and revision.
+Workspace writes and commands share one lock. Exact writes check prior contents. Patches
+validate every hunk before writing. Other programs that edit these files do not use this lock.
+
+Each request includes a current team snapshot with agent IDs, roles, availability, assigned
+tasks, results, and shared-note previews. Long fields have explicit truncation flags.
+`read_team` refreshes the snapshot. `read_shared_context` reads complete shared notes.
+These observations cannot change protected user instructions. The snapshot does not
+accumulate in editable context.
+
+`assign_task` reuses an available existing agent. The host binds its scope to the coordinator's
+protected user task. It rejects busy, paused, cancelled, failed, and ancestor agents.
+A completed worker stays reserved for its active coordinator. Assignment and availability
+checks occur without an asynchronous gap. `delegate_task` can create a worker when the
+existing team has no suitable peer. Agent instructions require a short shared work plan,
+clear file ownership, and an independent check from an available Reviewer or Tester.
+
+Workers send their final results to the coordinator as observations. A proposed final
+result is held while assigned workers are active or new team messages are waiting.
+The coordinator receives another model turn to check the results and combine the evidence.
+A useful message within the same task can continue a completed agent's existing run.
+This retains its call, time, and cost limits. Messages do not start unassigned idle agents,
+resume paused tasks, undo cancellation, or wake completed agents from unrelated tasks.
+Queued messages remain available when an idle agent later receives an assignment.
+Corrections queued for a stopped old run do not enter a new assignment. Message history
+is retained. `send_user_message` adds protected instructions; `send_peer_observation`
+adds lower-authority evidence. Callers do not select authority with an optional argument.
+Cancelling a coordinator also cancels its active assigned workers.
+
+Tools cover file listing, line reads, literal search, writes, replacements, patches, optional
+shell commands, shared context, delegation, inspection, bounded waits, messages, and imports
+of another agent's saved result. Imported evidence gets a verified reference in the receiving run.
+Delegated scope and agent messages remain observations. Direct user messages become protected
+corrections for the selected agent and its current assigned workers before the next request.
+When instructions change during a provider request, the host retains the reply and usage
+but discards its actions and final answer. Coding tools check again after pause and write
+lock waits, before any action starts. An action already in progress can finish; its actual
+outcome remains saved. The next request receives the correction.
+
+Shared notes include the author's `run_id`. `read_agent_artifact` requires that run ID,
+the agent ID, and the artifact reference. It verifies ownership and the content hash.
+This keeps old evidence accessible after the author starts a new task. Existing notes
+with no recorded run retain a null source; the host does not invent one.
+
+Past tasks do not become corrections for a new assignment. Concurrent calls reserve
+conservative estimated costs.
+
+The artifact dialog owns its page cursor and request lifetime. It uses the server's
+`next_offset`, measured in Unicode code points, and `eof` flag. Closing the dialog
+cancels its pending read.
+
+Before each mutation, the browser saves the exact path, body, and time. An unknown
+outcome stays available for inspection after reload. The same unresolved request cannot
+run again. A distinct request can proceed. The user can inspect server state and mark
+an outcome checked; this removes the local block without sending the request again.
+
+The browser reads real state and SSE events. It shows polygonal agent forms, light points
+inside a transparent, lit column, and links for workspace and shared-context reads and writes.
+Builder agents use cubes, researchers use octahedrons, and reviewers use dodecahedrons.
+Coordinators use icosahedrons, testers use tetrahedrons, and designers use triangular prisms.
+Custom roles use a stable choice from these forms. Role matching ignores letter case and
+outer spaces. Each form has translucent facets, lit edges, and a soft, round core light.
+The core has a slow pulse. Its brightness and the form's color follow the agent state.
+Links start at the core. Each frame updates the link positions as agents move. Agents,
+the column, and links share one rotating group, so rotation keeps the links attached.
+The column has a transparent light shell, bright end rings, and moving light bands.
+The view rotates slowly by default. Its stop and start control preserves the user's choice
+during agent updates, zoom, and camera reset. Reduced motion starts with rotation stopped.
+The user can still start rotation with the control.
+
+The selected agent has two luminous plasma streams that rotate around its center.
+`web/src/plasma.ts` owns their geometry, density shader, rotation, and resource cleanup.
+The shader creates moving hot spots, bright filaments, and soft gas edges. The field stays
+close to the agent. The default field fades out during selection
+and returns during deselection. Both use the same transition state, which survives SSE updates.
+Long text opens on demand and stays open across live updates. Roster and camera controls
+support keyboard use. Reduced motion freezes
+field movement. The roster and controls remain usable if WebGL is unavailable.
+
+This is a local application with one owning service process. Mutation requests require JSON
+and a local origin. File tools reject credentials, symbolic links, host records, and outside paths.
+Shell access is a separate trusted local capability and uses the local user's permissions.
+It does not provide an OS sandbox or multi-user access. Expenses are estimated from provider
+usage and saved prices. Unknown cost remains unknown. Quality and savings require a paired
+evaluation on the selected model and workload; see `docs/evaluation.md`.

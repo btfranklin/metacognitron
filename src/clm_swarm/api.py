@@ -1,0 +1,211 @@
+"""HTTP controls, state snapshots, and live scene events."""
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from typing import Any
+from urllib.parse import urlparse
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
+
+from clm import RunStore
+from clm.providers.openai import OpenAIProvider
+
+from .settings import Settings
+from .swarm import Swarm
+
+
+class Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class AgentBody(Body):
+    name: str = Field(min_length=1, max_length=48)
+    role: str = Field(default="Builder", max_length=80)
+
+
+class TextBody(Body):
+    text: str = Field(min_length=1, max_length=24000)
+
+
+class ControlBody(Body):
+    action: str
+
+
+class WorkspaceBody(Body):
+    path: str = Field(min_length=1)
+    allow_shell: bool = False
+
+
+class SharedBody(Body):
+    key: str = Field(min_length=1, max_length=120)
+    text: str = Field(max_length=24000)
+    revision: int = Field(ge=0)
+
+
+def create_app(
+    settings: Settings | None = None, provider: Any = None, use_configured_provider: bool = True
+) -> FastAPI:
+    settings = settings or Settings.load()
+    if provider is None and settings.api_key and use_configured_provider:
+        provider = OpenAIProvider(settings.api_key, settings.base_url, settings.organization)
+    swarm = Swarm(settings, provider)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        yield
+        await swarm.close()
+
+    app = FastAPI(title="Context Swarm", lifespan=lifespan)
+    app.state.swarm = swarm
+    app.add_middleware(
+        TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]
+    )
+
+    @app.middleware("http")
+    async def local_controls(request: Request, call_next: Any):
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            origin = request.headers.get("origin")
+            if origin:
+                parsed = urlparse(origin)
+                if (
+                    parsed.hostname
+                    not in {
+                        "127.0.0.1",
+                        "localhost",
+                        "testserver",
+                    }
+                    or parsed.scheme not in {"http", "https"}
+                    or parsed.port
+                    not in {
+                        request.url.port,
+                        5173,
+                    }
+                ):
+                    return JSONResponse(
+                        {"detail": "Use the local application to change swarm state."},
+                        status_code=403,
+                    )
+            if not request.headers.get("content-type", "").startswith("application/json"):
+                return JSONResponse(
+                    {"detail": "Send application/json for control requests."}, status_code=415
+                )
+        response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.exception_handler(ValueError)
+    async def value_error(request: Request, exc: ValueError):
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    @app.exception_handler(KeyError)
+    async def key_error(request: Request, exc: KeyError):
+        return JSONResponse({"detail": str(exc).strip("'")}, status_code=404)
+
+    @app.get("/api/state")
+    async def state():
+        return swarm.state()
+
+    @app.post("/api/agents", status_code=201)
+    async def create_agent(body: AgentBody):
+        return swarm.create_agent(body.name, body.role)
+
+    @app.post("/api/agents/{agent_id}/task")
+    async def task(agent_id: str, body: TextBody):
+        swarm.start_task(agent_id, body.text)
+        return swarm.get_agent(agent_id)
+
+    @app.post("/api/agents/{agent_id}/message")
+    async def message(agent_id: str, body: TextBody):
+        swarm.send_user_message(agent_id, body.text)
+        return swarm.get_agent(agent_id)
+
+    @app.post("/api/agents/{agent_id}/control")
+    async def control(agent_id: str, body: ControlBody):
+        swarm.control(agent_id, body.action)
+        return swarm.get_agent(agent_id)
+
+    @app.get("/api/agents/{agent_id}/context")
+    async def context(agent_id: str):
+        return swarm.context(agent_id)
+
+    @app.get("/api/agents/{agent_id}/artifacts/{reference}")
+    async def artifact(agent_id: str, reference: str, offset: int = 0, limit: int = 12000):
+        if offset < 0 or not 1 <= limit <= 64000:
+            raise ValueError("Use a nonnegative offset and a limit from 1 to 64000.")
+        agent = swarm.get_agent(agent_id)
+        if not agent["run_id"]:
+            raise HTTPException(404, "This agent has no saved outputs.")
+        store = RunStore(settings.state_dir / "runs" / agent["run_id"])
+        try:
+            page = store.read_artifact(reference, offset, limit + 1)
+            text = page[:limit]
+            return {
+                "reference": reference,
+                "offset": offset,
+                "text": text,
+                "next_offset": offset + len(text),
+                "eof": len(page) <= limit,
+            }
+        except FileNotFoundError as exc:
+            raise HTTPException(404, "Saved output was not found.") from exc
+
+    @app.get("/api/expenses")
+    async def expenses():
+        return {"summary": swarm.ledger.summary(), "records": swarm.ledger.records()}
+
+    @app.get("/api/expenses.csv")
+    async def expense_csv():
+        path = swarm.ledger.export_csv(settings.state_dir / "exports" / "expenses.csv")
+        return FileResponse(path, media_type="text/csv", filename="clm-expenses.csv")
+
+    @app.post("/api/workspace")
+    async def workspace(body: WorkspaceBody):
+        swarm.workspace(body.path, body.allow_shell)
+        return swarm.state()
+
+    @app.post("/api/shared")
+    async def shared(body: SharedBody):
+        entry = swarm.records.share(body.key, body.text, "user", body.revision)
+        swarm.emit("shared.write", None, f"User updated {body.key}", {"entry": entry})
+        return entry
+
+    @app.get("/api/events")
+    async def events(request: Request):
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=100)
+        swarm.queues.add(queue)
+
+        async def stream():
+            try:
+                yield f"event: state\ndata: {json.dumps(swarm.state())}\n\n"
+                while not await request.is_disconnected():
+                    try:
+                        event = await asyncio.wait_for(queue.get(), 12)
+                        yield f"event: {event['type']}\ndata: {json.dumps(event['data'])}\n\n"
+                    except TimeoutError:
+                        yield ": keepalive\n\n"
+            finally:
+                swarm.queues.discard(queue)
+
+        return StreamingResponse(
+            stream(),
+            media_type="text/event-stream",
+            headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"},
+        )
+
+    if settings.web_dist.is_dir():
+        app.mount("/", StaticFiles(directory=settings.web_dist, html=True), name="interface")
+    else:
+
+        @app.get("/")
+        async def unbuilt_interface():
+            return JSONResponse(
+                {"detail": "Build the interface with npm --prefix web run build."}, status_code=503
+            )
+
+    return app

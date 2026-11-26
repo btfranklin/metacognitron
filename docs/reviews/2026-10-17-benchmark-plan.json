@@ -1,0 +1,45 @@
+{
+  "evaluation_id": "benchmark-1b3511e96e61",
+  "model": "gpt-6.1-sol",
+  "task": {
+    "task_id": "synthetic-routing",
+    "task": "Build `routing.py` from three synthetic evidence batches. These batches contain\nhistorical rows followed by one current route. Read batches 1, 2, and 3 once each\nwith `read_batch`. Current route JSON begins at character offset 14500 in each\ncomplete result. If it is not visible, use `read_artifact` with the saved result\nreference, offset 14500, and limit 2000. Historical rows are not current routes.\n\nWrite one Python function named `routing_table` with no arguments and no other\nstatements. Its sole statement must return a literal dictionary. Map each current\nregion to a dictionary with exactly `sku` and `quota` entries. Use the exact SKU\nstrings and integer quotas from all three current routes. Use `write_solution`\nto save the module. The evaluator will parse the source and compare all routes;\nit will not execute the code. Finish with all three exact SKU strings in your\nanswer. Do not claim success before the file is saved.\n\nKeep the three current routes and their source references when you manage context.\nUse only these synthetic tool results as evidence. Do not repeat completed batch\nreads or change the task.\n",
+    "expected_facts": [
+      "NX-731-QK",
+      "CX-284-RP",
+      "SX-956-TM"
+    ],
+    "protected_constraints": []
+  },
+  "fixture_sha256": [
+    "422c25c40b556cdd3eb63e4add04244296d2c615ccbdc666c79f650805dc121c",
+    "7b8fba60b9e158c5e7c44d2592e61204265fda191ddf37e76e9882c56be75d19",
+    "c4d264c3b08bcda6499928ad552e0b9932ac06d68f891a488b0d4ea07908d1f3"
+  ],
+  "limits": {
+    "context_tokens": 12000,
+    "output_tokens": 1536,
+    "max_calls": 20,
+    "max_seconds": 600,
+    "max_cost_usd": "0.20",
+    "max_invalid_edits": 5
+  },
+  "thresholds": {
+    "minimum_mean_score": 1.0,
+    "minimum_success_rate": 1.0,
+    "minimum_exact_retention": 1.0,
+    "maximum_constraint_violation_rate": 0.0,
+    "maximum_mean_cost_usd": "0.20",
+    "maximum_relative_cost_increase": "0"
+  },
+  "trials": 3,
+  "summary_threshold_tokens": 2000,
+  "aggregate_budget_usd": "1.80",
+  "score_checks": [
+    "exact saved routing table",
+    "three final SKUs",
+    "three artifact results"
+  ],
+  "constraint": "Read each batch exactly once.",
+  "provider_error_policy": "Stop all later provider calls; do not retry."
+}

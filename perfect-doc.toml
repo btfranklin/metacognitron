@@ -1,0 +1,21 @@
+# Validate application documents and packaged prompts. Workspace files are task output.
+include = ["README.md", "AGENTS.md", "docs/**/*.md", "src/**/prompts/*.md", "tests/scenarios/*.md"]
+required_paths = ["README.md", "AGENTS.md", "docs/implementation.md", "docs/web-api.md", "docs/evaluation.md", "docs/validation.md"]
+
+[markdown]
+dialect = "gfm"
+anchors = "github"
+closed_fences = true
+table_columns = true
+undefined_references = true
+nonempty_headings = true
+
+[links]
+allow_outside_root = false
+strict_case = true
+
+[network]
+enabled = false
+
+[rules]
+fail_on = "error"

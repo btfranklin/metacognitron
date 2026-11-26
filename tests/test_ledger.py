@@ -1,0 +1,154 @@
+from __future__ import annotations
+
+from decimal import Decimal
+from pathlib import Path
+
+from clm import ExpenseLedger, ModelReply, Usage
+
+
+def model_reply(
+    response_id: str = "resp-1",
+    *,
+    model: str = "gpt-6-luna",
+    usage: Usage | None = None,
+    tier: str = "default",
+) -> ModelReply:
+    return ModelReply(
+        id=response_id,
+        text="",
+        calls=[],
+        usage=usage
+        or Usage(input_tokens=100, output_tokens=20, cached_input_tokens=40, cache_write_tokens=10),
+        output=[],
+        model=model,
+        service_tier=tier,
+    )
+
+
+def test_cached_input_and_cache_write_tokens_use_separate_rates(tmp_path: Path) -> None:
+    ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
+    result = ledger.record("run", "agent", model_reply())
+
+    expected = (
+        Decimal(50) * Decimal("0.10")
+        + Decimal(40) * Decimal("0.01")
+        + Decimal(10) * Decimal("0.125")
+        + Decimal(20) * Decimal("0.50")
+    ) / Decimal(1_000_000)
+    assert Decimal(result["cost_usd"]) == expected
+    assert result["rates_per_million"]["cached_input"] == "0.01"
+    assert Decimal(ledger.summary(run_id="run")["total_usd"]) == expected
+
+
+def test_service_tier_and_long_context_multipliers_apply(tmp_path: Path) -> None:
+    ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
+    usage = Usage(input_tokens=272_001, output_tokens=1)
+
+    standard = ledger.estimate("gpt-6-luna", usage)
+    fast = ledger.estimate("gpt-6-luna", usage, "fast")
+    batch = ledger.estimate("gpt-6-luna", usage, "batch")
+
+    assert standard is not None and fast == standard * 2 and batch == standard / 2
+    row = ledger.record("run", "agent", model_reply(usage=usage))
+    assert row["context_rate"] == "long"
+
+
+def test_unknown_model_is_unpriced_and_duplicate_response_is_idempotent(tmp_path: Path) -> None:
+    ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
+    reply = model_reply(model="provider-new-model")
+    first = ledger.record("run", "agent", reply)
+    again = ledger.record("run", "agent-other", reply)
+
+    assert first["cost_usd"] is None
+    assert first["unpriced_reason"] == "unknown model"
+    assert again == first
+    summary = ledger.summary()
+    assert summary["calls"] == 1
+    assert summary["unpriced_calls"] == 1
+    assert summary["complete_cost_usd"] is None
+
+
+def test_csv_export_keeps_usage_and_rate_provenance(tmp_path: Path) -> None:
+    ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
+    ledger.record("run", "agent", model_reply())
+    target = ledger.export_csv(tmp_path / "report.csv")
+
+    csv_text = target.read_text(encoding="utf-8")
+    assert "price_source" in csv_text
+    assert "cached_input_tokens" in csv_text
+    assert "gpt-6-luna" in csv_text
+
+
+def test_unknown_provider_attempt_is_durable_and_blocks_complete_total(tmp_path: Path) -> None:
+    ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
+    first = ledger.record_unknown("run", "agent", "attempt-1", "gpt-6-luna", "timeout")
+    again = ledger.record_unknown("run", "agent", "attempt-1", "gpt-6-luna", "timeout")
+
+    assert first == again
+    assert first["input_tokens"] is None
+    summary = ledger.summary(run_id="run")
+    assert summary["calls"] == 1
+    assert summary["unpriced_calls"] == 1
+    assert summary["complete_cost_usd"] is None
+
+
+def test_recovery_records_all_unresolved_requests_once(tmp_path: Path) -> None:
+    from clm import RunStore
+
+    ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
+    store = RunStore(tmp_path / "run")
+    for request_id in ["run:1", "run:2"]:
+        store.append("model_request", {"request_id": request_id, "model": "gpt-6-luna"})
+    store.append("provider_attempt_unknown", {"request_id": "run:1", "attempt_id": "attempt"})
+
+    assert ledger.recover_requests(store, "run", "agent") == ["run:1", "run:2"]
+    ledger.recover_requests(store, "run", "agent")
+
+    assert ledger.summary()["calls"] == 2
+    assert ledger.summary()["unpriced_calls"] == 2
+    assert {row["request_id"] for row in ledger.records()} == {"run:1", "run:2"}
+
+
+def test_recovery_keeps_preflight_rejections_out_of_expenses(tmp_path: Path) -> None:
+    from clm import RunStore
+
+    ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
+    store = RunStore(tmp_path / "run")
+    store.append("model_request", {"request_id": "run:1", "model": "gpt-6-luna"})
+    store.append("model_request_rejected", {"request_id": "run:1", "reason": "budget"})
+
+    assert ledger.recover_requests(store, "run", "agent") == []
+    assert ledger.records() == []
+
+
+def test_recovery_can_restore_usage_from_a_complete_response_event(tmp_path: Path) -> None:
+    from clm import RunStore
+
+    ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
+    store = RunStore(tmp_path / "run")
+    store.append("model_request", {"request_id": "run:1", "model": "gpt-6-luna"})
+    store.append(
+        "model_reply",
+        {
+            "request_id": "run:1",
+            "response_id": "reply",
+            "text": "Original response.",
+            "output": [{"type": "message", "text": "Original response."}],
+            "usage": {"input_tokens": 20, "output_tokens": 7, "cached_input_tokens": 10},
+            "raw_usage": {"input_tokens": 20, "output_tokens": 7},
+            "model": "gpt-6-luna",
+            "service_tier": "default",
+            "status": "completed",
+        },
+    )
+    original_events = store.events_path.read_bytes()
+
+    assert ledger.recover_requests(store, "run", "agent") == []
+
+    summary = ledger.summary()
+    assert summary["calls"] == 1
+    assert summary["unpriced_calls"] == 0
+    assert summary["input_tokens"] == 20
+    assert summary["output_tokens"] == 7
+    assert ledger.records()[0]["raw_usage"] == {"input_tokens": 20, "output_tokens": 7}
+    assert store.events_path.read_bytes() == original_events

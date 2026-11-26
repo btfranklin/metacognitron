@@ -1,0 +1,22 @@
+{
+  "name": "context-language-models-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173",
+    "build": "vite build",
+    "typecheck": "tsc --noEmit",
+    "check": "npm run typecheck && npm test",
+    "test": "npm run build && playwright test"
+  },
+  "dependencies": {
+    "three": ">=0.186.1"
+  },
+  "devDependencies": {
+    "@playwright/test": ">=1.63.0",
+    "@types/three": ">=0.186.0",
+    "typescript": ">=7.0.2",
+    "vite": ">=8.3.2"
+  }
+}

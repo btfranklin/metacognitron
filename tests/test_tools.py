@@ -1,0 +1,125 @@
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from clm.provider import ToolRejectedError
+from clm_swarm.records import Records
+from clm_swarm.settings import Settings
+from clm_swarm.tools import CodingTools, run_command
+
+
+def toolset(tmp_path: Path) -> CodingTools:
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+    settings = Settings(workspace=workspace, state_dir=tmp_path / "state")
+    swarm = SimpleNamespace(
+        settings=settings,
+        workspace_lock=asyncio.Lock(),
+        pause_signals={},
+        engines={},
+        records=Records(tmp_path / "state" / "swarm.sqlite"),
+        emit=lambda *args: None,
+        set_activity=lambda *args: None,
+    )
+    return CodingTools(swarm, "agent")
+
+
+@pytest.mark.asyncio
+async def test_concurrent_edits_keep_the_read_precondition(tmp_path):
+    tools = toolset(tmp_path)
+    file = tools.swarm.settings.workspace / "module.py"
+    file.write_text("old\n")
+    results = await asyncio.gather(
+        *[
+            tools.execute(
+                "write_file", {"path": "module.py", "expected": "old\n", "content": text}, str(i)
+            )
+            for i, text in enumerate(("first\n", "second\n"))
+        ],
+        return_exceptions=True,
+    )
+    assert file.read_text() in {"first\n", "second\n"}
+    assert sum(isinstance(item, ToolRejectedError) for item in results) == 1
+
+
+@pytest.mark.asyncio
+async def test_patch_validation_has_no_partial_effects(tmp_path):
+    tools = toolset(tmp_path)
+    root = tools.swarm.settings.workspace
+    (root / "a.py").write_text("a = 1\n")
+    patch = (
+        "*** Begin Patch\n*** Update File: a.py\n@@\n-a = 1\n+a = 2\n"
+        "*** Update File: absent.py\n@@\n-x\n+y\n*** End Patch"
+    )
+    with pytest.raises(ToolRejectedError):
+        await tools.execute("apply_patch", {"patch": patch}, "1")
+    assert (root / "a.py").read_text() == "a = 1\n"
+
+
+@pytest.mark.asyncio
+async def test_patch_add_update_delete_and_search(tmp_path):
+    tools = toolset(tmp_path)
+    await tools.execute(
+        "apply_patch",
+        {
+            "patch": "*** Begin Patch\n*** Add File: a.py\n"
+            "+def add(a, b):\n+    return a + b\n*** End Patch"
+        },
+        "1",
+    )
+    result = await tools.execute("search_files", {"pattern": "return", "glob": "*.py"}, "2")
+    assert "a.py:2:    return a + b" in result
+    await tools.execute(
+        "apply_patch",
+        {
+            "patch": "*** Begin Patch\n*** Update File: a.py\n@@\n"
+            "-    return a + b\n+    return a - b\n*** End Patch"
+        },
+        "3",
+    )
+    assert "return a - b" in (tools.swarm.settings.workspace / "a.py").read_text()
+    await tools.execute(
+        "apply_patch", {"patch": "*** Begin Patch\n*** Delete File: a.py\n*** End Patch"}, "4"
+    )
+    assert not (tools.swarm.settings.workspace / "a.py").exists()
+
+
+@pytest.mark.asyncio
+async def test_file_boundary_hides_secrets_and_rejects_symlinks(tmp_path):
+    tools = toolset(tmp_path)
+    root = tools.swarm.settings.workspace
+    (root / ".env").write_text("secret")
+    (root / ".env.example").write_text("KEY=")
+    (tmp_path / "outside").write_text("outside")
+    (root / "link").symlink_to(tmp_path / "outside")
+    result = await tools.execute("list_files", {"glob": ""}, "1")
+    assert ".env.example" in result
+    assert ".env\n" not in result
+    assert "link" not in result
+    for name in (".env", "link", "../outside", str(tmp_path / "outside"), ".git/config"):
+        with pytest.raises(ToolRejectedError):
+            await tools.execute("read_file", {"path": name, "start_line": 1, "line_count": 20}, "2")
+
+
+@pytest.mark.asyncio
+async def test_shell_permissions_timeout_and_real_exit_status(tmp_path):
+    tools = toolset(tmp_path)
+    with pytest.raises(ToolRejectedError):
+        await tools.execute("run_command", {"command": "true", "timeout": 1}, "1")
+    result = await run_command("printf hello; exit 7", tmp_path, 5, lambda: None)
+    assert "Exit code: 7" in result and "hello" in result
+    result = await run_command("sleep 20", tmp_path, 1, lambda: None)
+    assert "Timeout reached" in result
+
+
+def test_shared_board_ownership_and_revision(tmp_path):
+    records = Records(tmp_path / "state.sqlite")
+    assert records.share("plan", "one", "a", 0)["revision"] == 1
+    with pytest.raises(ValueError, match="owns"):
+        records.share("plan", "two", "b", 1)
+    with pytest.raises(ValueError, match="changed"):
+        records.share("plan", "two", "a", 0)
+    assert records.share("plan", "human correction", "user", 1)["revision"] == 2
+    records.close()

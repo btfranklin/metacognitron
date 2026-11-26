@@ -1,0 +1,74 @@
+"""Small provider-neutral records used by the CLM harness."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class Usage:
+    input_tokens: int
+    output_tokens: int
+    cached_input_tokens: int = 0
+    cache_write_tokens: int = 0
+
+    def __post_init__(self) -> None:
+        if (
+            min(
+                self.input_tokens,
+                self.output_tokens,
+                self.cached_input_tokens,
+                self.cache_write_tokens,
+            )
+            < 0
+        ):
+            raise ValueError("Token counts must be zero or greater.")
+        if self.cached_input_tokens > self.input_tokens:
+            raise ValueError("Cached input tokens cannot exceed input tokens.")
+
+
+@dataclass(frozen=True, slots=True)
+class ModelRequest:
+    instructions: str
+    input: list[dict[str, Any]]
+    tools: list[dict[str, Any]]
+    max_output_tokens: int
+    model: str
+
+
+@dataclass(frozen=True, slots=True)
+class ModelReply:
+    id: str
+    text: str
+    calls: list[ToolCall]
+    usage: Usage
+    output: list[dict[str, Any]]
+    model: str
+    service_tier: str = "default"
+    status: str = "completed"
+    raw_usage: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Limits:
+    context_tokens: int = 24000
+    output_tokens: int = 4096
+    max_calls: int = 80
+    max_seconds: float = 1800
+    max_cost_usd: Decimal = Decimal("2")
+    max_invalid_edits: int = 5
+
+    def __post_init__(self) -> None:
+        if min(self.context_tokens, self.output_tokens, self.max_calls, self.max_invalid_edits) < 1:
+            raise ValueError("Token, call, and invalid-edit limits must be positive.")
+        if self.max_seconds <= 0 or self.max_cost_usd < 0:
+            raise ValueError("Time and cost limits must be zero or greater.")
