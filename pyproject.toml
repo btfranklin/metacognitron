@@ -1,18 +1,33 @@
 [project]
 name = "metacognitron"
 version = "0.1.0"
-description = "Editable context models and a visual coding swarm."
+description = "A Python agent harness with editable working context, persistent evidence, and cost limits."
 readme = "README.md"
-authors = [{name = "B.T. Franklin"}]
+authors = [{name = "B.T. Franklin", email = "brandon.franklin@gmail.com"}]
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["agents", "context", "harness", "llm", "multi-agent"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.14",
+  "Typing :: Typed",
+  "Intended Audience :: Developers",
+  "Topic :: Software Development :: Libraries :: Python Modules",
+]
 requires-python = ">=3.14"
 dependencies = [
-  "fastapi>=0.142.2",
-  "uvicorn>=0.54.0",
   "httpx>=0.28.1",
   "python-dotenv>=1.2.4",
-  "pydantic>=2.13.5",
   "tiktoken>=0.14.0",
   "PyYAML>=6.0.4",
+]
+
+[project.optional-dependencies]
+workbench = [
+  "fastapi>=0.142.2",
+  "uvicorn>=0.54.0",
+  "pydantic>=2.13.5",
 ]
 
 [project.scripts]
@@ -29,7 +44,8 @@ build-backend = "pdm.backend"
 distribution = true
 
 [tool.pdm.build]
-includes = ["src/clm", "src/clm_swarm"]
+package-dir = "src"
+includes = ["src/metacognitron", "src/clm", "src/clm_swarm"]
 
 [tool.pdm.scripts]
 serve = "clm-swarm serve"

@@ -15,7 +15,7 @@ from typing import Any
 from .context import Context
 from .ledger import ExpenseLedger
 from .models import Limits, ModelReply, ModelRequest, ToolCall, Usage
-from .provider import Provider, ProviderError, ToolRejectedError
+from .provider import Provider, ProviderError, ToolRejectedError, ToolSet
 from .store import RunStore
 
 EventCallback = Callable[[str, dict[str, Any]], Any]
@@ -23,7 +23,11 @@ EventCallback = Callable[[str, dict[str, Any]], Any]
 _AUTO_CODE_MODEL = "openrouter/auto-code"
 
 
-class RunLimitError(RuntimeError):
+class RunStoppedError(RuntimeError):
+    """The run ended before the agent produced a result."""
+
+
+class RunLimitError(RunStoppedError):
     """The run cannot continue within its configured limits."""
 
 
@@ -36,7 +40,7 @@ class Engine:
         provider: Provider,
         store: RunStore,
         ledger: ExpenseLedger,
-        tools: Any,
+        tools: ToolSet | None = None,
         limits: Limits = Limits(),
         model: str = "gpt-6-luna",
         on_event: EventCallback | None = None,
@@ -138,6 +142,9 @@ class Engine:
         ]
         if self.tools is not None:
             definitions.extend(self.tools.definitions())
+        names = [tool["name"] for tool in definitions]
+        if len(names) != len(set(names)):
+            raise ValueError("Tool names must be unique across host and context tools.")
         return definitions
 
     def _record_event(self, kind: str, payload: dict[str, Any]) -> None:
@@ -329,6 +336,21 @@ class Engine:
         quote = max(quotes) if quotes else None
         if cost is not None and quote is not None and cost + quote > self.limits.max_cost_usd:
             raise RunLimitError("The next request would exceed the run cost limit.")
+
+    async def run(self) -> str:
+        """Run to completion and save a checkpoint at each turn boundary."""
+        if not self.done:
+            await self.checkpoint()
+        while not self.done:
+            try:
+                await self.step()
+            except (RunLimitError, asyncio.CancelledError):
+                self.save_checkpoint()
+                raise
+            await self.checkpoint()
+        if self.stop_reason or self.result is None:
+            raise RunStoppedError(self.stop_reason or "The run ended without a result.")
+        return self.result
 
     async def step(self) -> ModelReply | None:
         if self.done:
@@ -622,6 +644,10 @@ class Engine:
                 "tool_action_started",
                 {"call_id": call.id, "name": call.name, "arguments": call.arguments},
             )
+            if self.tools is None or not any(
+                tool["name"] == call.name for tool in self._tool_definitions
+            ):
+                raise ToolRejectedError(f"No tool named {call.name!r} is available to this agent.")
             result = await self.tools.execute(call.name, call.arguments, call.id)
         except asyncio.CancelledError:
             self._action_states[call.id] = "unknown"
@@ -903,7 +929,7 @@ class Engine:
         provider: Provider,
         store: RunStore,
         ledger: ExpenseLedger,
-        tools: Any,
+        tools: ToolSet | None = None,
         limits: Limits = Limits(),
         model: str = "gpt-6-luna",
         on_event: EventCallback | None = None,

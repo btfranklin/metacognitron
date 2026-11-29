@@ -160,3 +160,62 @@ async def test_api_rejects_foreign_origin_and_workspace_change_while_running(tmp
             assert rejected.status_code == 409
             release.set()
             await finish(app.state.swarm, agent["id"])
+
+
+@pytest.mark.asyncio
+async def test_imported_team_can_share_host_evidence_without_workspace_access(tmp_path):
+    writes = {"path": "forbidden.py", "content": "x", "expected": ""}
+    provider = ScriptProvider(
+        [
+            [ToolCall("lookup", "recall", {}), ToolCall("forbidden", "write_file", writes)],
+            [
+                ToolCall(
+                    "share", "publish_context", {"key": "note", "text": "Found Ada.", "revision": 0}
+                )
+            ],
+        ]
+    )
+    calls = []
+
+    class Recall:
+        def __init__(self, agent_id):
+            self.agent_id = agent_id
+
+        def definitions(self):
+            return [
+                {
+                    "type": "function",
+                    "name": "recall",
+                    "description": "Find a note.",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {},
+                        "additionalProperties": False,
+                        "required": [],
+                    },
+                    "strict": True,
+                }
+            ]
+
+        async def execute(self, name, arguments, call_id):
+            calls.append((self.agent_id, name, call_id))
+            return "Ada"
+
+    config = settings(tmp_path, allow_shell=True)
+    swarm = Swarm(config, provider, tools_for_agent=Recall, instructions="Cite the source note.")
+    try:
+        agent = swarm.create_agent("Reader", "Researcher")
+        result = await swarm.run_task(agent["id"], "Find Ada's note and share the result.")
+        assert result["status"] == "completed"
+        assert result["result"] == "Task complete"
+        assert calls == [(agent["id"], "recall", "lookup")]
+        assert swarm.records.shared()[0]["text"] == "Found Ada."
+        assert not config.workspace.exists()
+        for request in provider.requests:
+            names = {tool["name"] for tool in request.tools}
+            assert {"recall", "edit_context", "publish_context", "delegate_task"} <= names
+            assert names.isdisjoint({"write_file", "list_files", "run_command"})
+            assert "Cite the source note." in request.instructions
+            assert "coding agent" not in request.instructions
+    finally:
+        await swarm.close()

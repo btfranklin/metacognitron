@@ -2,7 +2,9 @@
 
 import asyncio
 import json
+from collections.abc import Callable
 from contextlib import asynccontextmanager
+from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -12,12 +14,13 @@ from uuid import uuid4
 
 from clm import Engine, ExpenseLedger, Limits, ModelRequest, RunStore, Usage
 from clm.engine import RunLimitError
+from clm.provider import ToolSet
 
 from .records import Records
 from .routing import WORKER_CONTEXT, ModelRoutes
 from .selection import SelectionRequest, load_profiles, selection_reply_event
 from .settings import Settings
-from .tools import CodingTools
+from .tools import CodingTools, TeamTools
 
 ACTIVE = {"thinking", "reading", "writing", "running", "editing_context", "sharing"}
 AVAILABLE = {"idle", "completed"}
@@ -101,17 +104,27 @@ class BudgetedProvider:
 
 
 class Swarm:
-    def __init__(self, settings: Settings, provider: Any):
+    def __init__(
+        self,
+        settings: Settings,
+        provider: Any,
+        *,
+        tools_for_agent: Callable[[str], ToolSet] | None = None,
+        instructions: str = "",
+    ):
+        self.tools_for_agent = tools_for_agent
+        self.instructions = instructions
         self.settings = settings
-        self.settings.workspace.mkdir(parents=True, exist_ok=True)
+        if tools_for_agent is None:
+            self.settings.workspace.mkdir(parents=True, exist_ok=True)
         self.records = Records(settings.state_dir / "swarm.sqlite")
         saved_workspace = self.records.setting("workspace")
-        if saved_workspace:
+        if tools_for_agent is None and saved_workspace:
             from pathlib import Path
 
             self.settings.workspace = Path(saved_workspace)
         saved_shell = self.records.setting("allow_shell")
-        if saved_shell is not None:
+        if tools_for_agent is None and saved_shell is not None:
             self.settings.allow_shell = saved_shell == "true"
         self.provider = provider
         self.ledger = ExpenseLedger(settings.state_dir / "expenses.jsonl")
@@ -524,6 +537,11 @@ class Swarm:
         run_id = agent["run_id"]
         store = RunStore(self.settings.state_dir / "runs" / run_id)
         budgeted = BudgetedProvider(self, self.provider, agent["id"], run_id)
+        tools = (
+            TeamTools(self, agent["id"], self.tools_for_agent(agent["id"]))
+            if self.tools_for_agent is not None
+            else CodingTools(self, agent["id"])
+        )
         kwargs = {
             "run_id": run_id,
             "agent_id": agent["id"],
@@ -532,7 +550,7 @@ class Swarm:
             "model_route": self.provider.route if isinstance(self.provider, ModelRoutes) else None,
             "store": store,
             "ledger": self.ledger,
-            "tools": CodingTools(self, agent["id"]),
+            "tools": tools,
             "limits": self._limits(),
             "model": self.agent_model(agent),
             "on_event": lambda kind, payload: self._engine_event(agent["id"], kind, payload),
@@ -541,13 +559,17 @@ class Swarm:
         }
         engine = Engine.resume(**kwargs) if resume else Engine(**kwargs)
         if not resume:
-            prompt = files("clm_swarm").joinpath("prompts/coding-agent.md").read_text()
-            engine.add_instructions(prompt)
-            engine.steer(
-                f"Workspace: {self.settings.workspace}. Shell permission: "
-                f"{self.settings.allow_shell}. Agent name: {agent['name']}. "
-                f"Role: {agent['role']}."
-            )
+            prompts = files("clm_swarm").joinpath("prompts")
+            identity = f"Agent name: {agent['name']}. Role: {agent['role']}."
+            if self.tools_for_agent is None:
+                engine.add_instructions(prompts.joinpath("coding-agent.md").read_text())
+                identity = (
+                    f"Workspace: {self.settings.workspace}. Shell permission: "
+                    f"{self.settings.allow_shell}. {identity}"
+                )
+            engine.add_instructions(prompts.joinpath("team-agent.md").read_text())
+            engine.add_instructions(self.instructions)
+            engine.steer(identity)
         return engine
 
     def start_task(self, agent_id: str, text: str, parent: str | None = None) -> None:
@@ -562,7 +584,9 @@ class Swarm:
             raise ValueError("Use task text from 1 to 24000 characters.")
         if self.provider is None:
             raise ValueError("No model key is available. Configure credentials before starting.")
-        if agent["run_id"] is not None:
+        previous = agent
+        agent = {**previous, "messages": list(previous["messages"])}
+        if previous["run_id"] is not None:
             agent.pop("pending_user_messages", None)
         run_id = str(uuid4())
         agent.update(
@@ -598,6 +622,8 @@ class Swarm:
             for message in coordinator["messages"][coordinator.get("task_message_start", 0) :]:
                 if message["role"] == "user" and message["text"] != agent["root_task"]:
                     engine.steer(message["text"])
+        previous.pop("pending_user_messages", None)
+        previous.update(agent)
         self.engines[agent_id] = engine
         signal = asyncio.Event()
         signal.set()
@@ -607,6 +633,12 @@ class Swarm:
         self.records.save_agent(agent)
         self._launch(agent_id)
         self.emit("agent.task", agent_id, f"{agent['name']} started a task")
+
+    async def run_task(self, agent_id: str, text: str) -> dict[str, Any]:
+        """Start a task and return its agent record when the job stops."""
+        self.start_task(agent_id, text)
+        await asyncio.shield(self.jobs[agent_id])
+        return deepcopy(self._agent_summary(self.get_agent(agent_id)))
 
     def _launch(self, agent_id: str) -> None:
         job = asyncio.create_task(self._run(agent_id))
@@ -848,18 +880,16 @@ class Swarm:
         elif kind == "tool_action_unknown":
             self.emit("tool.unknown", agent_id, payload["error"])
 
+    def _agent_summary(self, agent: dict[str, Any]) -> dict[str, Any]:
+        expenses = self.ledger.summary(agent_id=agent["id"])
+        return {
+            **agent,
+            "model": self.agent_model(agent),
+            "cost_usd": expenses["total_usd"],
+            "unpriced_calls": expenses["unpriced_calls"],
+        }
+
     def state(self) -> dict[str, Any]:
-        agents = []
-        for agent in self.agents.values():
-            summary = self.ledger.summary(agent_id=agent["id"])
-            agents.append(
-                {
-                    **agent,
-                    "model": self.agent_model(agent),
-                    "cost_usd": summary["total_usd"],
-                    "unpriced_calls": summary["unpriced_calls"],
-                }
-            )
         return {
             "workspace": str(self.settings.workspace),
             "model": self.settings.model,
@@ -867,8 +897,8 @@ class Swarm:
                 self.provider.policy if isinstance(self.provider, ModelRoutes) else "fixed"
             ),
             "provider_ready": self.provider is not None,
-            "allow_shell": self.settings.allow_shell,
-            "agents": agents,
+            "allow_shell": self.tools_for_agent is None and self.settings.allow_shell,
+            "agents": [self._agent_summary(agent) for agent in self.agents.values()],
             "shared": self.records.shared(),
             "expenses": self.ledger.summary(),
             "events": self.records.events(),

@@ -2,6 +2,7 @@
 
 This project has two runtimes: the Python CLM and swarm service, and the TypeScript 3D interface.
 
+- `src/metacognitron/` exposes the public Python API for agents and teams.
 - `src/clm/` owns context edits, requests, checkpoints, artifacts, and expenses. Keep it independent of the web service.
 - `src/clm_swarm/` owns coding tools, agent scheduling, shared state, and HTTP events.
 - `web/` owns the Three.js scene and user controls. Render real server state.

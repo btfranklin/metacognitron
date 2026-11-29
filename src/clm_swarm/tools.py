@@ -8,7 +8,7 @@ import signal
 from pathlib import Path
 from typing import Any, Callable
 
-from clm.provider import ToolRejectedError
+from clm.provider import ToolRejectedError, ToolSet
 from clm.store import RunStore
 
 MAX_FILE_BYTES = 2_000_000
@@ -34,43 +34,17 @@ STRING = {"type": "string"}
 INTEGER = {"type": "integer"}
 
 
-class CodingTools:
-    def __init__(self, swarm: Any, agent_id: str):
+class TeamTools:
+    def __init__(self, swarm: Any, agent_id: str, domain_tools: ToolSet | None = None):
         self.swarm = swarm
         self.agent_id = agent_id
+        self.domain_tools = domain_tools
+        self.domain_definitions = domain_tools.definitions() if domain_tools is not None else []
+        self.domain_names = {item["name"] for item in self.domain_definitions}
 
     def definitions(self) -> list[dict[str, Any]]:
-        tools = [
-            definition(
-                "list_files", "List workspace files. The glob can be empty.", {"glob": STRING}
-            ),
-            definition(
-                "read_file",
-                "Read a text file by line. Line numbers start at 1.",
-                {"path": STRING, "start_line": INTEGER, "line_count": INTEGER},
-            ),
-            definition(
-                "search_files",
-                "Search workspace text with a literal string.",
-                {"pattern": STRING, "glob": STRING},
-            ),
-            definition(
-                "write_file",
-                "Create or replace a workspace text file. Use an empty "
-                "expected value only when the file does not exist. Read before replacing.",
-                {"path": STRING, "content": STRING, "expected": STRING},
-            ),
-            definition(
-                "replace_text",
-                "Replace one exact occurrence in a workspace file.",
-                {"path": STRING, "old": STRING, "new": STRING},
-            ),
-            definition(
-                "apply_patch",
-                "Apply a patch with Begin Patch, Add File, Update File, "
-                "Delete File, and End Patch headers. Use @@ and space/plus/minus lines.",
-                {"patch": STRING},
-            ),
+        return [
+            *self.domain_definitions,
             definition(
                 "read_team", "Read current team members, availability, and assigned work.", {}
             ),
@@ -125,78 +99,20 @@ class CodingTools:
                 {"agent_id": STRING, "text": STRING},
             ),
         ]
-        if self.swarm.settings.allow_shell:
-            tools.append(
-                definition(
-                    "run_command",
-                    "Run a local shell command in the workspace. "
-                    "Timeout is 1 to 120 seconds. Output is bounded. Shell access "
-                    "is trusted local execution, not a sandbox.",
-                    {"command": STRING, "timeout": INTEGER},
-                )
-            )
-        return tools
-
-    def path(self, name: str) -> Path:
-        root = self.swarm.settings.workspace.resolve()
-        relative = Path(name)
-        if relative.is_absolute() or ".." in relative.parts or not name:
-            raise ValueError("Use a relative path inside the workspace.")
-        if any(part in {".git", ".metacog", ".venv", "node_modules"} for part in relative.parts):
-            raise ValueError("This directory is outside the task file boundary.")
-        if any(
-            (part == ".env" or part.startswith(".env.")) and part != ".env.example"
-            for part in relative.parts
-        ):
-            raise ValueError("Credential files are outside the task file boundary.")
-        path = root / relative
-        for parent in (path, *path.parents):
-            if parent == root:
-                break
-            if parent.is_symlink():
-                raise ValueError("Symbolic links are outside the task file boundary.")
-        if not path.resolve().is_relative_to(root):
-            raise ValueError("The path leaves the workspace.")
-        if path.resolve().is_relative_to(self.swarm.settings.state_dir):
-            raise ValueError("Host records are outside the task file boundary.")
-        return path
-
-    def _read(self, path: Path) -> str:
-        if path.stat().st_size > MAX_FILE_BYTES:
-            raise ValueError("The file is too large. Use search_files to select relevant lines.")
-        return path.read_text()
-
-    def _files(self, glob: str) -> list[str]:
-        root = self.swarm.settings.workspace
-        items: list[str] = []
-        for directory, dirs, files in os.walk(root, followlinks=False):
-            dirs[:] = [
-                d
-                for d in dirs
-                if d not in {".git", ".metacog", ".venv", "node_modules"}
-                and not (Path(directory) / d).is_symlink()
-            ]
-            for name in files:
-                relative = (Path(directory) / name).relative_to(root)
-                try:
-                    self.path(str(relative))
-                except ValueError:
-                    continue
-                if not glob or relative.full_match(glob):
-                    items.append(str(relative))
-                if len(items) >= 4000:
-                    return sorted(items) + ["[File list limit reached. Use a narrower glob.]"]
-        return sorted(items)
-
     def event(self, kind: str, text: str, **payload: Any) -> None:
         self.swarm.emit(kind, self.agent_id, text, payload)
 
-    async def execute(self, name: str, arguments: dict[str, Any], call_id: str) -> str:
+    async def execute(self, name: str, arguments: dict[str, Any], call_id: str) -> object:
         signal = self.swarm.pause_signals.get(self.agent_id)
         if signal:
             await signal.wait()
+        available = {tool["name"] for tool in self.definitions()}
+        if name not in available:
+            raise ToolRejectedError("This tool is not available with the current permissions.")
+        self._check_instructions()
+        if self.domain_tools is not None and name in self.domain_names:
+            return await self.domain_tools.execute(name, arguments, call_id)
         try:
-            self._check_instructions()
             return await self._execute(name, arguments, call_id)
         except (ValueError, KeyError, FileNotFoundError, UnicodeError) as exc:
             raise ToolRejectedError(str(exc)) from exc
@@ -207,65 +123,6 @@ class CodingTools:
             engine.check_action_instructions()
 
     async def _execute(self, name: str, arguments: dict[str, Any], call_id: str) -> str:
-        available = {tool["name"] for tool in self.definitions()}
-        if name not in available:
-            raise ValueError("This tool is not available with the current permissions.")
-        if name == "list_files":
-            self.event("workspace.read", "Listed workspace files")
-            return "\n".join(self._files(str(arguments["glob"]))) or "No files matched."
-        if name == "read_file":
-            path = self.path(arguments["path"])
-            start, count = int(arguments["start_line"]), int(arguments["line_count"])
-            if start < 1 or not 1 <= count <= 800:
-                raise ValueError("Use a start line of at least 1 and 1 to 800 lines.")
-            lines = self._read(path).splitlines()
-            self.event("workspace.read", f"Read {arguments['path']}", path=arguments["path"])
-            body = "\n".join(
-                f"{i + 1}: {line}"
-                for i, line in enumerate(lines[start - 1 : start - 1 + count], start - 1)
-            )
-            return f"{len(lines)} total lines\n{body}"
-        if name == "search_files":
-            pattern = str(arguments["pattern"])
-            if not pattern:
-                raise ValueError("The search pattern must not be empty.")
-            found: list[str] = []
-            for name_ in self._files(str(arguments["glob"])):
-                try:
-                    text = self._read(self.path(name_))
-                except ValueError, UnicodeError, OSError:
-                    continue
-                for number, line in enumerate(text.splitlines(), 1):
-                    if pattern in line:
-                        found.append(f"{name_}:{number}:{line[:1600]}")
-                        if len(found) >= 200:
-                            break
-                if len(found) >= 200:
-                    break
-            self.event("workspace.read", f"Searched for {pattern[:80]}")
-            return "\n".join(found) or "No matches."
-        if name in {"write_file", "replace_text", "apply_patch"}:
-            async with self.swarm.workspace_lock:
-                self._check_instructions()
-                self.swarm.set_activity(self.agent_id, "writing", "Editing workspace")
-                if name == "apply_patch":
-                    result = self._patch(arguments["patch"])
-                else:
-                    path = self.path(arguments["path"])
-                    original = self._read(path) if path.is_file() else ""
-                    if name == "write_file":
-                        if original != arguments["expected"]:
-                            raise ValueError("The file changed. Read it again before writing.")
-                        content = arguments["content"]
-                    else:
-                        old = arguments["old"]
-                        if not old or original.count(old) != 1:
-                            raise ValueError("The old text must occur exactly once.")
-                        content = original.replace(old, arguments["new"], 1)
-                    self._write(path, content)
-                    result = self._diff(arguments["path"], original, content)
-                self.event("workspace.write", "Applied workspace edit", tool=name)
-                return result
         if name == "read_team":
             self.event("team.read", "Read team state")
             return json.dumps(self.swarm.team(self.agent_id))
@@ -340,6 +197,164 @@ class CodingTools:
             reference = current.save_artifact(text)
             self.event("shared.read", f"Read saved result from {target['name']}")
             return f"Imported saved result: {reference}\n" + text[offset : offset + limit]
+        raise ValueError("Unknown tool.")
+
+
+class CodingTools(TeamTools):
+    def definitions(self) -> list[dict[str, Any]]:
+        tools = [
+            definition(
+                "list_files", "List workspace files. The glob can be empty.", {"glob": STRING}
+            ),
+            definition(
+                "read_file",
+                "Read a text file by line. Line numbers start at 1.",
+                {"path": STRING, "start_line": INTEGER, "line_count": INTEGER},
+            ),
+            definition(
+                "search_files",
+                "Search workspace text with a literal string.",
+                {"pattern": STRING, "glob": STRING},
+            ),
+            definition(
+                "write_file",
+                "Create or replace a workspace text file. Use an empty "
+                "expected value only when the file does not exist. Read before replacing.",
+                {"path": STRING, "content": STRING, "expected": STRING},
+            ),
+            definition(
+                "replace_text",
+                "Replace one exact occurrence in a workspace file.",
+                {"path": STRING, "old": STRING, "new": STRING},
+            ),
+            definition(
+                "apply_patch",
+                "Apply a patch with Begin Patch, Add File, Update File, "
+                "Delete File, and End Patch headers. Use @@ and space/plus/minus lines.",
+                {"patch": STRING},
+            ),
+            *super().definitions(),
+        ]
+        if self.swarm.settings.allow_shell:
+            tools.append(
+                definition(
+                    "run_command",
+                    "Run a local shell command in the workspace. "
+                    "Timeout is 1 to 120 seconds. Output is bounded. Shell access "
+                    "is trusted local execution, not a sandbox.",
+                    {"command": STRING, "timeout": INTEGER},
+                )
+            )
+        return tools
+
+    def path(self, name: str) -> Path:
+        root = self.swarm.settings.workspace.resolve()
+        relative = Path(name)
+        if relative.is_absolute() or ".." in relative.parts or not name:
+            raise ValueError("Use a relative path inside the workspace.")
+        if any(part in {".git", ".metacog", ".venv", "node_modules"} for part in relative.parts):
+            raise ValueError("This directory is outside the task file boundary.")
+        if any(
+            (part == ".env" or part.startswith(".env.")) and part != ".env.example"
+            for part in relative.parts
+        ):
+            raise ValueError("Credential files are outside the task file boundary.")
+        path = root / relative
+        for parent in (path, *path.parents):
+            if parent == root:
+                break
+            if parent.is_symlink():
+                raise ValueError("Symbolic links are outside the task file boundary.")
+        if not path.resolve().is_relative_to(root):
+            raise ValueError("The path leaves the workspace.")
+        if path.resolve().is_relative_to(self.swarm.settings.state_dir):
+            raise ValueError("Host records are outside the task file boundary.")
+        return path
+
+    def _read(self, path: Path) -> str:
+        if path.stat().st_size > MAX_FILE_BYTES:
+            raise ValueError("The file is too large. Use search_files to select relevant lines.")
+        return path.read_text()
+
+    def _files(self, glob: str) -> list[str]:
+        root = self.swarm.settings.workspace
+        items: list[str] = []
+        for directory, dirs, files in os.walk(root, followlinks=False):
+            dirs[:] = [
+                d
+                for d in dirs
+                if d not in {".git", ".metacog", ".venv", "node_modules"}
+                and not (Path(directory) / d).is_symlink()
+            ]
+            for name in files:
+                relative = (Path(directory) / name).relative_to(root)
+                try:
+                    self.path(str(relative))
+                except ValueError:
+                    continue
+                if not glob or relative.full_match(glob):
+                    items.append(str(relative))
+                if len(items) >= 4000:
+                    return sorted(items) + ["[File list limit reached. Use a narrower glob.]"]
+        return sorted(items)
+
+    async def _execute(self, name: str, arguments: dict[str, Any], call_id: str) -> str:
+        if name == "list_files":
+            self.event("workspace.read", "Listed workspace files")
+            return "\n".join(self._files(str(arguments["glob"]))) or "No files matched."
+        if name == "read_file":
+            path = self.path(arguments["path"])
+            start, count = int(arguments["start_line"]), int(arguments["line_count"])
+            if start < 1 or not 1 <= count <= 800:
+                raise ValueError("Use a start line of at least 1 and 1 to 800 lines.")
+            lines = self._read(path).splitlines()
+            self.event("workspace.read", f"Read {arguments['path']}", path=arguments["path"])
+            body = "\n".join(
+                f"{i + 1}: {line}"
+                for i, line in enumerate(lines[start - 1 : start - 1 + count], start - 1)
+            )
+            return f"{len(lines)} total lines\n{body}"
+        if name == "search_files":
+            pattern = str(arguments["pattern"])
+            if not pattern:
+                raise ValueError("The search pattern must not be empty.")
+            found: list[str] = []
+            for name_ in self._files(str(arguments["glob"])):
+                try:
+                    text = self._read(self.path(name_))
+                except ValueError, UnicodeError, OSError:
+                    continue
+                for number, line in enumerate(text.splitlines(), 1):
+                    if pattern in line:
+                        found.append(f"{name_}:{number}:{line[:1600]}")
+                        if len(found) >= 200:
+                            break
+                if len(found) >= 200:
+                    break
+            self.event("workspace.read", f"Searched for {pattern[:80]}")
+            return "\n".join(found) or "No matches."
+        if name in {"write_file", "replace_text", "apply_patch"}:
+            async with self.swarm.workspace_lock:
+                self._check_instructions()
+                self.swarm.set_activity(self.agent_id, "writing", "Editing workspace")
+                if name == "apply_patch":
+                    result = self._patch(arguments["patch"])
+                else:
+                    path = self.path(arguments["path"])
+                    original = self._read(path) if path.is_file() else ""
+                    if name == "write_file":
+                        if original != arguments["expected"]:
+                            raise ValueError("The file changed. Read it again before writing.")
+                        content = arguments["content"]
+                    else:
+                        old = arguments["old"]
+                        if not old or original.count(old) != 1:
+                            raise ValueError("The old text must occur exactly once.")
+                        content = original.replace(old, arguments["new"], 1)
+                    self._write(path, content)
+                    result = self._diff(arguments["path"], original, content)
+                self.event("workspace.write", "Applied workspace edit", tool=name)
+                return result
         if name == "run_command":
             timeout = int(arguments["timeout"])
             if not 1 <= timeout <= 120:
@@ -353,7 +368,7 @@ class CodingTools:
                     timeout,
                     lambda: self.event("workspace.write", "Command finished"),
                 )
-        raise ValueError("Unknown tool.")
+        return await super()._execute(name, arguments, call_id)
 
     def _write(self, path: Path, content: str) -> None:
         if len(content.encode()) > MAX_FILE_BYTES:

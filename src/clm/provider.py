@@ -1,6 +1,6 @@
 """Provider boundary for model completion calls."""
 
-from typing import Protocol
+from typing import Any, Protocol
 
 from .models import ModelReply, ModelRequest
 
@@ -19,3 +19,15 @@ class ProviderError(RuntimeError):
 
 class Provider(Protocol):
     async def complete(self, request: ModelRequest) -> ModelReply: ...
+
+
+class ToolSet(Protocol):
+    """Functions that the host application makes available to one agent."""
+
+    def definitions(self) -> list[dict[str, Any]]:
+        """Return function schemas with unique names."""
+        ...
+
+    async def execute(self, name: str, arguments: dict[str, Any], call_id: str) -> object:
+        """Validate the arguments and permissions before performing the action."""
+        ...

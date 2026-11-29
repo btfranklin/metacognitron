@@ -25,7 +25,6 @@ dist/
 
 # Web and editor output
 node_modules/
-web/dist/
 web/test-results/
 web/playwright-report/
 .playwright-mcp/
