@@ -43,6 +43,9 @@ class ModelRequest:
     tools: list[dict[str, Any]]
     max_output_tokens: int
     model: str
+    session_id: str | None = None
+    allowed_models: tuple[str, ...] = ()
+    max_price: dict[str, float] | None = None
 
 
 @dataclass(frozen=True, slots=True)

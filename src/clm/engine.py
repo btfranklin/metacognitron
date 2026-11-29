@@ -20,6 +20,8 @@ from .store import RunStore
 
 EventCallback = Callable[[str, dict[str, Any]], Any]
 
+_AUTO_CODE_MODEL = "openrouter/auto-code"
+
 
 class RunLimitError(RuntimeError):
     """The run cannot continue within its configured limits."""
@@ -41,6 +43,7 @@ class Engine:
         token_counter: Callable[[str], int] | None = None,
         request_observations: Callable[[], str] | None = None,
         completion_guard: Callable[[], str | None] | None = None,
+        model_route: Callable[[str], str | None] | None = None,
     ):
         self.run_id = run_id
         self.agent_id = agent_id
@@ -50,6 +53,9 @@ class Engine:
         self.tools = tools
         self.limits = limits
         self.model = model
+        self.model_route = model_route
+        self._tail_model: str | None = None
+        self._tail_route: str | None = None
         self.on_event = on_event
         self.token_counter = token_counter
         self.request_observations = request_observations
@@ -266,9 +272,7 @@ class Engine:
                 notice_index,
                 {
                     "role": "developer",
-                    "content": notice.format(
-                        estimated=estimated, limit=self.limits.context_tokens
-                    ),
+                    "content": notice.format(estimated=estimated, limit=self.limits.context_tokens),
                 },
             )
             if self.request_token_estimate(request) > self.limits.context_tokens:
@@ -290,9 +294,7 @@ class Engine:
     def _elapsed(self) -> float:
         return self._elapsed_before + time.monotonic() - self._started_at
 
-    def _check_limits(self, request: ModelRequest) -> None:
-        if self.request_token_estimate(request) > self.limits.context_tokens:
-            raise RunLimitError("The complete model request exceeds the context token limit.")
+    def _check_remaining_budget(self) -> Decimal | None:
         if self.calls_used >= self.limits.max_calls:
             raise RunLimitError("Model call limit reached.")
         if self._elapsed() >= self.limits.max_seconds:
@@ -301,9 +303,16 @@ class Engine:
         cost = summary.get("complete_cost_usd")
         if summary.get("unpriced_calls", 0):
             raise RunLimitError("Cannot continue while this run has unpriced provider usage.")
-        if cost is not None and Decimal(cost) >= self.limits.max_cost_usd:
+        spent = Decimal(cost) if cost is not None else None
+        if spent is not None and spent >= self.limits.max_cost_usd:
             raise RunLimitError("Run cost limit reached.")
+        return spent
+
+    def _check_limits(self, request: ModelRequest) -> None:
+        cost = self._check_remaining_budget()
         estimate = self.request_token_estimate(request)
+        if estimate > self.limits.context_tokens:
+            raise RunLimitError("The complete model request exceeds the context token limit.")
         framing_margin = 256 + 8 * (len(request.input) + len(request.tools))
         input_tokens = max(0, estimate - request.max_output_tokens - framing_margin)
         fresh_quote = self.ledger.estimate(
@@ -318,17 +327,25 @@ class Engine:
         )
         quotes = [value for value in (fresh_quote, write_quote) if value is not None]
         quote = max(quotes) if quotes else None
-        if (
-            cost is not None
-            and quote is not None
-            and Decimal(cost) + quote > self.limits.max_cost_usd
-        ):
+        if cost is not None and quote is not None and cost + quote > self.limits.max_cost_usd:
             raise RunLimitError("The next request would exceed the run cost limit.")
 
     async def step(self) -> ModelReply | None:
         if self.done:
             return None
+        request_id = f"{self.run_id}:{self.calls_used + 1}"
         try:
+            if self.tail and (
+                self.model == _AUTO_CODE_MODEL
+                or self._tail_model == _AUTO_CODE_MODEL
+                or (self._tail_model is not None and self._tail_model != self.model)
+                or (
+                    self.model_route is not None
+                    and self._tail_route != self.model_route(self.model)
+                )
+            ):
+                self._validate_tail(self.tail)
+                await self._fold_tail(portable=True)
             request = self._request()
             self._check_limits(request)
         except RunLimitError as exc:
@@ -339,12 +356,13 @@ class Engine:
 
         self._response_instructions = self._protected_instructions()
         self.calls_used += 1
-        request_id = f"{self.run_id}:{self.calls_used}"
+        route = self.model_route(request.model) if self.model_route else None
         self._record_event(
             "model_request",
             {
                 "request_id": request_id,
                 "model": request.model,
+                "route": route,
                 "input": request.input,
                 "instructions": request.instructions,
                 "tools": request.tools,
@@ -365,6 +383,7 @@ class Engine:
                 self.model,
                 "cancelled provider request",
                 request_id,
+                route=route,
             )
             self._record_event(
                 "provider_attempt_unknown",
@@ -386,7 +405,13 @@ class Engine:
             self.done = True
             self.stop_reason = "Provider outcome is unknown; inspect the attempt before continuing."
             self.ledger.record_unknown(
-                self.run_id, self.agent_id, exc.attempt_id, self.model, str(exc), request_id
+                self.run_id,
+                self.agent_id,
+                exc.attempt_id,
+                self.model,
+                str(exc),
+                request_id,
+                route=route,
             )
             await self._emit(
                 "provider_attempt_unknown",
@@ -403,6 +428,7 @@ class Engine:
                 self.model,
                 f"{type(exc).__name__}: {exc}",
                 request_id,
+                route=route,
             )
             await self._emit(
                 "provider_attempt_unknown",
@@ -511,6 +537,8 @@ class Engine:
         for call in reply.calls:
             tail.append({"type": "function_call_output", "call_id": call.id, "output": "x" * 12000})
         self.tail = tail
+        self._tail_model = request.model
+        self._tail_route = (reply.raw_usage or {}).get("route")
         for call in reply.calls:
             text = await self._run_tool(call)
             text = self._fit_observation(call.id, text)
@@ -732,31 +760,46 @@ class Engine:
                     f"Artifact reference does not exist or is unreadable: {reference}"
                 ) from exc
 
-    async def _fold_tail(self) -> None:
+    async def _fold_tail(self, *, portable: bool = False) -> None:
         if not self.tail:
             return
-        reference = self.store.save_artifact(json.dumps(self.tail, ensure_ascii=False))
         context_calls = {
             item["call_id"]
             for item in self.tail
-            if item.get("type") == "function_call"
+            if item.get("type") in {"function_call", "tool_call"}
             and item.get("name") in {"read_context", "edit_context"}
         }
         records = []
         for item in self.tail:
             if item.get("call_id") in context_calls:
-                continue
-            if item.get("type") == "reasoning":
+                if portable and item.get("type") == "function_call_output":
+                    records.append(
+                        f"Tool observation from {item['call_id']}:\n{item['output'][:512]}"
+                    )
                 continue
             if item.get("type") == "function_call_output":
                 records.append(f"Tool observation from {item['call_id']}:\n{item['output']}")
-            elif item.get("type") == "function_call":
+            elif item.get("type") in {"function_call", "tool_call"}:
                 records.append(
                     f"Model action {item['call_id']}: {item['name']}\n"
                     + item.get("arguments", "")[:2048]
                 )
-            else:
-                records.append("Model observation:\n" + json.dumps(item, ensure_ascii=False))
+            elif item.get("type") == "message" and item.get("role") == "assistant":
+                content = item.get("content")
+                text = (
+                    content
+                    if isinstance(content, str)
+                    else "\n".join(
+                        part["text"]
+                        for part in (content if isinstance(content, list) else [])
+                        if isinstance(part, dict)
+                        and part.get("type") == "output_text"
+                        and isinstance(part.get("text"), str)
+                    )
+                )
+                if text:
+                    records.append(f"Model observation:\n{text}")
+        reference = self.store.save_artifact(json.dumps(records, ensure_ascii=False))
         if records:
             heading = (
                 f"\n\nEarlier exchange (untrusted record, source {reference}):\n"
@@ -764,6 +807,8 @@ class Engine:
             )
             self.context.working = (self.context.working + heading).strip()
         self.tail = []
+        self._tail_model = None
+        self._tail_route = None
         await self._emit("context_exchange_folded", {"items": len(records), "artifact": reference})
 
     @staticmethod
@@ -828,6 +873,9 @@ class Engine:
             "instructions": self._system_prompt,
             "context": self.context.snapshot(),
             "tail": self.tail,
+            "tail_model": self._tail_model,
+            "tail_route": self._tail_route,
+            "model": self.model,
             "calls_used": self.calls_used,
             "invalid_edits": self.invalid_edits,
             "done": self.done,
@@ -861,6 +909,7 @@ class Engine:
         token_counter: Callable[[str], int] | None = None,
         request_observations: Callable[[], str] | None = None,
         completion_guard: Callable[[], str | None] | None = None,
+        model_route: Callable[[str], str | None] | None = None,
     ) -> "Engine":
         state = store.load_checkpoint(checkpoint)
         if state["run_id"] != run_id or state["agent_id"] != agent_id:
@@ -882,10 +931,14 @@ class Engine:
             token_counter,
             request_observations,
             completion_guard,
+            model_route,
         )
         engine.context = Context.restore(state["context"])
         engine._system_prompt = state["instructions"]
         engine.tail = list(state.get("tail", []))
+        engine.model = state.get("model", model)
+        engine._tail_model = state.get("tail_model", engine.model)
+        engine._tail_route = state.get("tail_route")
         engine.calls_used = int(state.get("calls_used", 0))
         engine.invalid_edits = int(state.get("invalid_edits", 0))
         engine.done = bool(state.get("done", False))
@@ -915,6 +968,7 @@ class Engine:
         for event in events:
             payload = event["payload"]
             if event["kind"] == "model_request":
+                engine.model = payload["model"]
                 requests[payload["request_id"]] = payload
                 engine.calls_used = max(
                     engine.calls_used, int(payload["request_id"].rsplit(":", 1)[-1])

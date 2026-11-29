@@ -33,7 +33,7 @@ class ExpenseLedger:
         requests = {
             event["payload"]["request_id"]: event["payload"]
             for event in events
-            if event["kind"] == "model_request"
+            if event["kind"] in {"model_request", "selection_request"}
         }
         replies = {
             event["payload"]["request_id"]: event["payload"]
@@ -79,6 +79,8 @@ class ExpenseLedger:
                     request["model"],
                     "process stopped before usage was saved",
                     request_id,
+                    kind=request.get("kind", "completion"),
+                    route=request.get("route"),
                 )
         return [key for key in requests if key not in replies and key not in rejected]
 
@@ -115,6 +117,9 @@ class ExpenseLedger:
             if record["response_id"] == reply.id:
                 return record
         usage = reply.usage
+        raw = reply.raw_usage or {}
+        model = raw.get("rate_model", reply.model)
+        source = self.rate_data.get("model_sources", {}).get(model, self.rate_data)
         row: dict[str, Any] = {
             "response_id": reply.id,
             "recorded_at": datetime.now(UTC).isoformat(),
@@ -122,6 +127,9 @@ class ExpenseLedger:
             "run_id": run_id,
             "agent_id": agent_id,
             "model": reply.model,
+            "requested_model": raw.get("requested_model", reply.model),
+            "route": raw.get("route"),
+            "kind": raw.get("kind", "completion"),
             "service_tier": reply.service_tier,
             "status": reply.status,
             "input_tokens": usage.input_tokens,
@@ -129,15 +137,28 @@ class ExpenseLedger:
             "cache_write_tokens": usage.cache_write_tokens,
             "output_tokens": usage.output_tokens,
             "raw_usage": reply.raw_usage,
-            "price_source": self.rate_data["source"],
-            "price_verified_on": self.rate_data["verified_on"],
+            "price_source": source["source"],
+            "price_verified_on": source["verified_on"],
             "rates_per_million": None,
             "context_rate": None,
             "cost_usd": None,
             "unpriced_reason": None,
         }
-        rates = self.rate_data["models"].get(reply.model)
-        if rates is None:
+        rates = self.rate_data["models"].get(model)
+        if row["route"] == "openrouter":
+            cost = raw.get("cost")
+            if isinstance(cost, (str, float, int)) and not isinstance(cost, bool):
+                try:
+                    charge = Decimal(str(cost))
+                except ArithmeticError:
+                    charge = Decimal("NaN")
+                if charge.is_finite() and charge >= 0:
+                    row["cost_usd"] = str(charge)
+            row["price_source"] = "OpenRouter usage receipt"
+            row["price_verified_on"] = row["recorded_at"][:10]
+            if row["cost_usd"] is None:
+                row["unpriced_reason"] = "missing or invalid provider charge"
+        elif rates is None:
             row["unpriced_reason"] = "unknown model"
         elif usage.cached_input_tokens + usage.cache_write_tokens > usage.input_tokens:
             row["unpriced_reason"] = "input token categories exceed input tokens"
@@ -147,7 +168,7 @@ class ExpenseLedger:
             multiplier = self._tier_multiplier(reply.service_tier)
             assert multiplier is not None
             rate = {key: Decimal(value) for key, value in rates.items()}
-            if self._long_context(reply.model, usage.input_tokens):
+            if self._long_context(model, usage.input_tokens):
                 rate = {
                     "input": rate["input"] * 2,
                     "cached_input": rate["cached_input"] * 2,
@@ -158,7 +179,7 @@ class ExpenseLedger:
             else:
                 row["context_rate"] = "short"
             rate = {key: value * multiplier for key, value in rate.items()}
-            cost = self.estimate(reply.model, usage, reply.service_tier)
+            cost = self.estimate(model, usage, reply.service_tier)
             row["rates_per_million"] = {key: str(value) for key, value in rate.items()}
             row["cost_usd"] = (
                 str(cost.quantize(Decimal("0.0000000001"))) if cost is not None else None
@@ -174,6 +195,9 @@ class ExpenseLedger:
         model: str,
         reason: str,
         request_id: str | None = None,
+        *,
+        kind: str = "completion",
+        route: str | None = None,
     ) -> dict[str, Any]:
         response_id = f"attempt:{attempt_id}"
         for record in self.records():
@@ -186,6 +210,8 @@ class ExpenseLedger:
             "run_id": run_id,
             "agent_id": agent_id,
             "model": model,
+            "kind": kind,
+            "route": route,
             "service_tier": None,
             "status": "unknown",
             "input_tokens": None,

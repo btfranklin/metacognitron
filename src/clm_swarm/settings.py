@@ -25,6 +25,12 @@ class Settings:
     allow_shell: bool = False
     web_dist: Path = Path("web/dist")
 
+    routing_policy: str = "fixed"
+    candidates: tuple[str, ...] = ("openai/gpt-6.1-sol", "google/gemini-4-hydrogen")
+    auto_code_models: tuple[str, ...] = ()
+    google_key: str = field(default="", repr=False)
+    openrouter_key: str = field(default="", repr=False)
+
     @classmethod
     def load(cls, root: Path | None = None) -> "Settings":
         root = (root or Path.cwd()).resolve()
@@ -32,21 +38,42 @@ class Settings:
         credentials: dict[str, str | None] = {}
         source = config.get("CLM_ENV_FILE")
         if source:
-            path = Path(source).expanduser()
-            if not path.is_absolute():
-                path = root / path
-            if not path.is_file():
-                raise ValueError(f"Credential file is not readable: {path}")
-            credentials = dict(dotenv_values(path))
+            for name in source.split(os.pathsep):
+                path = (root / Path(name).expanduser()).resolve()
+                if not path.is_file():
+                    raise ValueError(f"Credential file is not readable: {path}")
+                for key, entry in dotenv_values(path).items():
+                    if entry:
+                        credentials.setdefault(key, entry)
 
         def value(name: str, default: str) -> str:
             return str(config.get(name) or default)
+
+        def credential(*names: str) -> str:
+            return next(
+                (str(v) for name in names if (v := credentials.get(name) or config.get(name))), ""
+            )
 
         settings = cls(
             workspace=(root / value("CLM_WORKSPACE", "workspace")).resolve(),
             state_dir=(root / value("CLM_STATE_DIR", ".clm")).resolve(),
             model=value("CLM_MODEL", "gpt-6.1-sol"),
-            api_key=str(credentials.get("OPENAI_API_KEY") or config.get("OPENAI_API_KEY") or ""),
+            api_key=credential("OPENAI_API_KEY"),
+            google_key=credential("GEMINI_API_KEY", "GOOGLE_API_KEY"),
+            openrouter_key=credential("OPENROUTER_API_KEY"),
+            auto_code_models=tuple(
+                m.strip() for m in value("CLM_AUTO_CODE_MODELS", "").split(",") if m.strip()
+            ),
+            routing_policy=value("CLM_ROUTING_POLICY", "fixed"),
+            candidates=tuple(
+                dict.fromkeys(
+                    model.strip()
+                    for model in value(
+                        "CLM_CANDIDATES", "openai/gpt-6.1-sol,google/gemini-4-hydrogen"
+                    ).split(",")
+                    if model.strip()
+                )
+            ),
             organization=credentials.get("OPENAI_ORG_ID") or config.get("OPENAI_ORG_ID"),
             base_url=value("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
             context_tokens=int(value("CLM_CONTEXT_TOKENS", "24000")),

@@ -13,8 +13,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
 from clm import RunStore
-from clm.providers.openai import OpenAIProvider
 
+from .routing import ModelRoutes
 from .settings import Settings
 from .swarm import Swarm
 
@@ -51,8 +51,12 @@ def create_app(
     settings: Settings | None = None, provider: Any = None, use_configured_provider: bool = True
 ) -> FastAPI:
     settings = settings or Settings.load()
-    if provider is None and settings.api_key and use_configured_provider:
-        provider = OpenAIProvider(settings.api_key, settings.base_url, settings.organization)
+    if (
+        provider is None
+        and use_configured_provider
+        and any((settings.api_key, settings.google_key, settings.openrouter_key))
+    ):
+        provider = ModelRoutes(settings)
     swarm = Swarm(settings, provider)
 
     @asynccontextmanager

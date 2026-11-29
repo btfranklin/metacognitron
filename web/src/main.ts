@@ -202,7 +202,7 @@ function render(): void {
   if (!state) { renderInspector(); return; }
   syncConnection();
   const provider = $('#provider-state');
-  provider.textContent = state.model;
+  provider.textContent = state.routing_policy === 'auto-code' ? 'Auto Code' : state.model;
   provider.dataset.ready = String(state.provider_ready);
   provider.title = state.provider_ready ? 'Provider ready' : 'Provider not configured';
   provider.setAttribute('aria-label', provider.title);
@@ -389,7 +389,7 @@ function renderExpenseRecord(record: Record<string, unknown>): string {
   const time = record.recorded_at ?? record.time;
   const stamp = typeof time === 'string' && Number.isFinite(Date.parse(time))
     ? new Date(time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'Time unknown';
-  return `<article class="record-item"><div class="record-meta"><span>${escapeHtml(label)}</span><span>${escapeHtml(cost)}</span></div><div class="message-text">${escapeHtml(String(record.model ?? ''))} · ${escapeHtml(tokens)} · ${escapeHtml(stamp)}</div></article>`;
+  return `<article class="record-item"><div class="record-meta"><span>${escapeHtml(label)}</span><span>${escapeHtml(cost)}</span></div><div class="message-text">${escapeHtml([record.kind === 'selection' ? 'Selection' : '', record.model, record.route].filter(Boolean).join(' · '))} · ${escapeHtml(tokens)} · ${escapeHtml(stamp)}</div></article>`;
 }
 async function loadContext(agentId: string): Promise<void> {
   try {

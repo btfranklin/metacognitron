@@ -4,7 +4,15 @@
   "units": "USD per 1M tokens",
   "long_context_threshold": 272000,
   "long_context_models": ["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra"],
+  "model_sources": {
+    "gemini-4-hydrogen": {"source": "https://aistudio.google.com/docs/pricing#gemini-4-hydrogen", "verified_on": "2026-11-28"},
+    "decisions/gpt-6-luna": {"source": "https://developers.openai.com/api/docs/guides/decisions#pricing-and-availability", "verified_on": "2026-11-28"},
+    "decisions/jev": {"source": "https://openrouter.ai/typesafe/jev-1.14", "verified_on": "2026-11-28"}
+  },
   "models": {
+    "gemini-4-hydrogen": {"input": "1.50", "cached_input": "0.075", "cache_write": "1.50", "output": "7.50"},
+    "decisions/gpt-6-luna": {"input": "0.10", "cached_input": "0.01", "cache_write": "0.125", "output": "0"},
+    "decisions/jev": {"input": "0.042", "cached_input": "0.042", "cache_write": "0.042", "output": "0"},
     "gpt-6-luna": {"input": "0.10", "cached_input": "0.01", "cache_write": "0.125", "output": "0.50"},
     "gpt-6.1-sol": {"input": "2", "cached_input": "0.10", "cache_write": "2.50", "output": "10"},
     "gpt-6-astra": {"input": "10", "cached_input": "1", "cache_write": "12.50", "output": "50"},

@@ -18,8 +18,10 @@ npm --prefix web run build
 cp .env.example .env
 ```
 
-Set `OPENAI_API_KEY` in `.env`, or set `CLM_ENV_FILE` to an existing credential file.
-The service reads the key from that file. It does not copy the key into project state.
+Set provider keys in the environment or in `.env`. You can also set `CLM_ENV_FILE`
+to an existing credential file. To read more than one file, separate paths with the OS
+path separator (`:` on macOS and Linux). The first file that contains a key supplies its
+value. The service reads the keys without copying them into run state.
 
 ```sh
 pdm run serve
@@ -39,6 +41,25 @@ Use workspace settings to select an existing project and enable shell commands.
 File tools stay in the selected workspace and reject credential files and symbolic links.
 Shell commands run with the local user's permissions. They do not run in an OS sandbox.
 
+## Model selection
+
+Set `CLM_MODEL` to the worker model for the service. By default, each run uses that model
+for every turn.
+OpenAI and Google workers use their direct keys when present. Use `GEMINI_API_KEY`
+or `GOOGLE_API_KEY` for Google. An absent direct key selects the same model through
+OpenRouter. A failed direct call stops the run.
+
+| Policy | Behavior |
+|---|---|
+| `fixed` | Use `CLM_MODEL` on each turn. |
+| `auto-code` | Let OpenRouter select and serve the worker from its coding pool. |
+
+Auto Code uses the highest input and output price limits from the configured candidate
+pool and rejects per-request fees. To restrict Auto Code to specific model IDs, set
+`CLM_AUTO_CODE_MODELS`. OpenRouter can reject a restricted pool when it has no eligible
+coding model. The expense log identifies worker calls, routes, and
+served models. See the [routing comparison](docs/routing-evaluation.md).
+
 ## Components
 
 | Location | Responsibility |
@@ -52,7 +73,7 @@ Shell commands run with the local user's permissions. They do not run in an OS s
 
 Each model request uses the current working context. The host retains user instructions,
 original outputs, and action outcomes. An edit cannot change those records.
-The provider uses `store=false` and disables automatic truncation. It does not use a saved
+The direct OpenAI provider uses `store=false` and disables automatic truncation. It does not use a saved
 server conversation to restore discarded history.
 
 ## State and expenses
@@ -67,7 +88,7 @@ runs/<run-id>/artifacts/         complete saved outputs, addressed by content ha
 runs/<run-id>/checkpoints/       context, host rules, action references, and log position
 ```
 
-Expense totals are estimates from provider usage and the saved rate table, not invoice totals.
+Expense totals use direct-provider token estimates and charges from OpenRouter receipts.
 The log includes cached input and cache writes. Unknown usage or prices remain unknown.
 An unknown provider outcome stops further spending until the records can be checked.
 Use the **Costs** panel or `/api/expenses.csv` to inspect or export records.

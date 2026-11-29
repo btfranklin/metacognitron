@@ -9,7 +9,7 @@ export interface SharedEntry { key: string; text: string; owner: string | null; 
 export interface SwarmEvent { id: number; kind: string; agent_id: string | null; time: string; text: string; payload: Record<string, unknown> }
 export interface ExpenseSummary { total_usd: string; calls: number; input_tokens: number; output_tokens: number; cached_input_tokens: number; unpriced_calls: number }
 export interface SwarmState {
-  workspace: string; model: string; provider_ready: boolean; allow_shell: boolean;
+  workspace: string; model: string; routing_policy: string; provider_ready: boolean; allow_shell: boolean;
   agents: Agent[]; shared: SharedEntry[]; expenses: ExpenseSummary; events: SwarmEvent[];
   limits: { max_agents: number; swarm_budget_usd: string };
 }

@@ -41,6 +41,10 @@ Limits(context_tokens: int = 24000, output_tokens: int = 4096,
 `Engine(run_id, agent_id, task, provider, store, ledger, tools, limits, model, on_event=None)`
 owns a `Context` and can run one turn with `await engine.step()`. Task tools expose
 `definitions()` and asynchronous `execute(name, arguments, call_id)`.
+A provider change converts the last tool exchange into portable observations.
+Auto Code uses portable observations on every turn because it can change
+the model during dispatch.
+
 Optional `request_observations` and `completion_guard` callbacks supply current runtime
 facts and hold a proposed final result when assigned work is still pending. The core does
 not import swarm code. Runtime facts stay outside editable context and count in the full
@@ -81,7 +85,7 @@ A request with no saved outcome adds an unknown cost record and prevents new spe
 Complete replies restore known usage without duplicate charges. A corrupt or incomplete
 JSONL record stops reads and writes. The original bytes remain available for inspection.
 
-The provider sends `store=false`, disables automatic truncation, and preserves the current
+The direct OpenAI provider sends `store=false`, disables automatic truncation, and preserves the current
 opaque reasoning data. It does not use a stored server conversation. Token counts use a verified
 local tokenizer cache, or UTF-8 bytes when that cache is absent. Framing and output reserves
 are included. Counts remain estimates; actual API usage is stored separately.

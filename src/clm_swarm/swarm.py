@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from importlib.resources import files
@@ -12,6 +13,7 @@ from clm import Engine, ExpenseLedger, Limits, ModelRequest, RunStore, Usage
 from clm.engine import RunLimitError
 
 from .records import Records
+from .routing import ModelRoutes
 from .settings import Settings
 from .tools import CodingTools
 
@@ -27,8 +29,31 @@ class BudgetedProvider:
     def __init__(self, swarm: "Swarm", provider: Any, agent_id: str, run_id: str):
         self.swarm, self.provider, self.agent_id, self.run_id = swarm, provider, agent_id, run_id
 
+    def available_budget(self) -> Decimal:
+        total = self.swarm.ledger.summary()
+        if total["unpriced_calls"]:
+            raise RunLimitError("A request has unknown cost. Inspect the expense log first.")
+        run = self.swarm.ledger.summary(run_id=self.run_id)
+        return min(
+            self.swarm.settings.swarm_budget
+            - Decimal(total["total_usd"])
+            - self.swarm.reserved_usd,
+            self.swarm.settings.agent_budget - Decimal(run["total_usd"]),
+        )
+
+    @asynccontextmanager
+    async def reserve(self, amount: Decimal):
+        async with self.swarm.budget_lock:
+            if amount > self.available_budget():
+                raise RunLimitError("The next request could exceed the cost budget.")
+            self.swarm.reserved_usd += amount
+        try:
+            yield
+        finally:
+            async with self.swarm.budget_lock:
+                self.swarm.reserved_usd -= amount
+
     async def complete(self, request: ModelRequest) -> Any:
-        # UTF-8 bytes are a conservative token bound for text and serialized tool definitions.
         input_bound = (
             len(
                 json.dumps(
@@ -42,40 +67,34 @@ class BudgetedProvider:
             )
             + 512
         )
-        fresh_quote = self.swarm.ledger.estimate(
-            request.model, Usage(input_bound, request.max_output_tokens)
-        )
-        write_quote = self.swarm.ledger.estimate(
-            request.model,
-            Usage(input_bound, request.max_output_tokens, cache_write_tokens=input_bound),
-        )
-        if fresh_quote is None or write_quote is None:
-            raise RunLimitError("This model has no verified price. Add a rate before running it.")
-        reserve = max(fresh_quote, write_quote)
-        async with self.swarm.budget_lock:
-            total = self.swarm.ledger.summary()
-            run = self.swarm.ledger.summary(run_id=self.run_id)
-            if total["unpriced_calls"]:
-                raise RunLimitError("A request has unknown cost. Inspect the expense log first.")
-            if (
-                Decimal(total["total_usd"]) + self.swarm.reserved_usd + reserve
-                > self.swarm.settings.swarm_budget
-            ):
-                raise RunLimitError("The next request could exceed the swarm cost budget.")
-            if Decimal(run["total_usd"]) + reserve > self.swarm.settings.agent_budget:
-                raise RunLimitError("The next request could exceed the agent cost budget.")
-            self.swarm.reserved_usd += reserve
-        try:
-            reply = await self.provider.complete(request)
-            # Record usage before releasing a concurrent request's reserved budget.
+        ledger = self.swarm.ledger
+        if isinstance(self.provider, ModelRoutes):
+            reserve = self.provider.quote(
+                request.model, ledger, input_bound, request.max_output_tokens
+            )
+        else:
+            quotes = [
+                ledger.estimate(
+                    request.model,
+                    Usage(input_bound, request.max_output_tokens, cache_write_tokens=w),
+                )
+                for w in (0, input_bound)
+            ]
+            if None in quotes:
+                raise RunLimitError(
+                    "This model has no verified price. Add a rate before running it."
+                )
+            reserve = max(q for q in quotes if q is not None)
+        async with self.reserve(reserve):
+            if isinstance(self.provider, ModelRoutes):
+                reply = await self.provider.dispatch(request, self.run_id, ledger)
+            else:
+                reply = await self.provider.complete(request)
             engine = self.swarm.engines[self.agent_id]
-            self.swarm.ledger.record(
+            ledger.record(
                 self.run_id, self.agent_id, reply, request_id=f"{self.run_id}:{engine.calls_used}"
             )
             return reply
-        finally:
-            async with self.swarm.budget_lock:
-                self.swarm.reserved_usd -= reserve
 
 
 class Swarm:
@@ -314,16 +333,20 @@ class Swarm:
     def _engine(self, agent: dict[str, Any], resume: bool = False) -> Engine:
         run_id = agent["run_id"]
         store = RunStore(self.settings.state_dir / "runs" / run_id)
+        budgeted = BudgetedProvider(self, self.provider, agent["id"], run_id)
         kwargs = {
             "run_id": run_id,
             "agent_id": agent["id"],
             "task": agent.get("root_task") or agent["task"],
-            "provider": BudgetedProvider(self, self.provider, agent["id"], run_id),
+            "provider": budgeted,
+            "model_route": self.provider.route if isinstance(self.provider, ModelRoutes) else None,
             "store": store,
             "ledger": self.ledger,
             "tools": CodingTools(self, agent["id"]),
             "limits": self._limits(),
-            "model": self.settings.model,
+            "model": self.provider.model
+            if isinstance(self.provider, ModelRoutes)
+            else self.settings.model,
             "on_event": lambda kind, payload: self._engine_event(agent["id"], kind, payload),
             "request_observations": lambda: json.dumps(self.team(agent["id"])),
             "completion_guard": lambda: self._completion_guard(agent["id"]),
@@ -605,7 +628,10 @@ class Swarm:
             self.set_activity(agent_id, status, f"Using {tool}")
             self.emit("tool.started", agent_id, f"Using {tool}", {"tool": tool})
         elif kind == "model_reply":
-            self.emit("model.reply", agent_id, "Model response received")
+            model = payload["model"]
+            self.get_agent(agent_id)["model"] = model
+            self.records.save_agent(self.get_agent(agent_id))
+            self.emit("model.reply", agent_id, f"Response from {model}", {"model": model})
         elif kind == "context_edit_accepted":
             self.set_activity(agent_id, "editing_context", "Updated working context")
             self.emit(
@@ -646,6 +672,9 @@ class Swarm:
         return {
             "workspace": str(self.settings.workspace),
             "model": self.settings.model,
+            "routing_policy": (
+                self.provider.policy if isinstance(self.provider, ModelRoutes) else "fixed"
+            ),
             "provider_ready": self.provider is not None,
             "allow_shell": self.settings.allow_shell,
             "agents": agents,
