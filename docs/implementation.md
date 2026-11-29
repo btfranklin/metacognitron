@@ -177,3 +177,19 @@ Shell access is a separate trusted local capability and uses the local user's pe
 It does not provide an OS sandbox or multi-user access. Expenses are estimated from provider
 usage and saved prices. Unknown cost remains unknown. Quality and savings require a paired
 evaluation on the selected model and workload; see `docs/evaluation.md`.
+
+## Delegated model selection
+
+The swarm selects a model before it creates a delegated worker. The provider adapters
+normalize typed suitability answers to a list of model IDs. Luna and Jev probabilities
+must exceed 0.5 to qualify. The catalog and selector are in the swarm package.
+
+A selection request and response use their own run events. The expense ledger recovers
+usage from the response before the service can spend again. The worker record stores the
+selected model and delegation ID. Its first checkpoint is saved before the worker starts.
+
+Provider response contracts were checked on November 29, 2026.
+
+- [OpenAI Decisions](https://developers.openai.com/api/docs/guides/decisions)
+- [OpenRouter Jev](https://openrouter.ai/blog/tutorials/how-to-use-jev/)
+- [Gemini structured output](https://ai.google.dev/gemini-api/docs/structured-output)

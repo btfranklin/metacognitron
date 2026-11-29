@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-from pathlib import Path
 
 import tiktoken
 
@@ -22,7 +21,7 @@ async def main() -> None:
             settings.api_key, settings.base_url, settings.organization
         ),
         model=settings.model,
-        root=Path(".clm/evaluations"),
+        root=settings.state_dir / "evaluations",
     )
     print(json.dumps(report.to_dict(), indent=2))
 

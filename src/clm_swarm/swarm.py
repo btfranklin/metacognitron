@@ -3,6 +3,7 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from importlib.resources import files
@@ -13,7 +14,8 @@ from clm import Engine, ExpenseLedger, Limits, ModelRequest, RunStore, Usage
 from clm.engine import RunLimitError
 
 from .records import Records
-from .routing import ModelRoutes
+from .routing import WORKER_CONTEXT, ModelRoutes
+from .selection import SelectionRequest, load_profiles, selection_reply_event
 from .settings import Settings
 from .tools import CodingTools
 
@@ -29,17 +31,18 @@ class BudgetedProvider:
     def __init__(self, swarm: "Swarm", provider: Any, agent_id: str, run_id: str):
         self.swarm, self.provider, self.agent_id, self.run_id = swarm, provider, agent_id, run_id
 
-    def available_budget(self) -> Decimal:
+    def swarm_budget(self) -> Decimal:
         total = self.swarm.ledger.summary()
         if total["unpriced_calls"]:
             raise RunLimitError("A request has unknown cost. Inspect the expense log first.")
-        run = self.swarm.ledger.summary(run_id=self.run_id)
-        return min(
-            self.swarm.settings.swarm_budget
-            - Decimal(total["total_usd"])
-            - self.swarm.reserved_usd,
-            self.swarm.settings.agent_budget - Decimal(run["total_usd"]),
+        return (
+            self.swarm.settings.swarm_budget - Decimal(total["total_usd"]) - self.swarm.reserved_usd
         )
+
+    def available_budget(self) -> Decimal:
+        available = self.swarm_budget()
+        run = self.swarm.ledger.summary(run_id=self.run_id)
+        return min(available, self.swarm.settings.agent_budget - Decimal(run["total_usd"]))
 
     @asynccontextmanager
     async def reserve(self, amount: Decimal):
@@ -119,6 +122,7 @@ class Swarm:
         self.queues: set[asyncio.Queue[dict[str, Any]]] = set()
         self.workspace_lock = asyncio.Lock()
         self.budget_lock = asyncio.Lock()
+        self.delegation_lock = asyncio.Lock()
         self.reserved_usd = Decimal("0")
         self.closing = False
         try:
@@ -227,6 +231,7 @@ class Swarm:
                         key: peer.get(key)
                         for key in ("id", "name", "role", "status", "parent", "run_id")
                     },
+                    "model": self.agent_model(peer),
                     "available": self._available_to(peer["id"], agent_id),
                     "task": peer["task"][:600],
                     "task_truncated": len(peer["task"]) > 600,
@@ -243,8 +248,11 @@ class Swarm:
         shared.sort(key=lambda entry: entry["owner"] not in owners)
         return {
             "self": {
-                key: agent.get(key)
-                for key in ("id", "name", "role", "parent", "run_id", "root_run_id")
+                **{
+                    key: agent.get(key)
+                    for key in ("id", "name", "role", "parent", "run_id", "root_run_id")
+                },
+                "model": self.agent_model(agent),
             },
             "agents": peers,
             "shared": [
@@ -271,6 +279,177 @@ class Swarm:
         )
         return self.get_agent(agent_id)
 
+    async def delegate_task(
+        self, sender_id: str, name: str, task: str, call_id: str
+    ) -> dict[str, Any]:
+        if not isinstance(task, str) or not task.strip() or len(task) > 24000:
+            raise ValueError("Use task text from 1 to 24000 characters.")
+        async with self.delegation_lock:
+            sender = self.get_agent(sender_id)
+            if not sender["task"] or not self._has_task(sender_id):
+                raise ValueError("Start a user task before assigning work to a peer.")
+            engine = self.engines[sender_id]
+            engine.check_action_instructions()
+            delegation_id = f"{engine.run_id}:selection:{call_id}"
+            for peer in self.agents.values():
+                if peer.get("delegation_id") == delegation_id:
+                    return peer
+            agent = self._new_agent(name, "Worker")
+            if isinstance(self.provider, ModelRoutes):
+                try:
+                    agent["worker_model"] = await self._select_worker(engine, task, delegation_id)
+                except RunLimitError as exc:
+                    raise ValueError(str(exc)) from exc
+            else:
+                agent["worker_model"] = self.settings.model
+        await self.pause_signals[sender_id].wait()
+        engine.check_action_instructions()
+        for peer in self.agents.values():
+            if peer.get("delegation_id") == delegation_id:
+                return peer
+        if self.closing or not self._has_task(sender_id):
+            raise ValueError("The parent task stopped before worker creation.")
+        if len(self.agents) >= self.settings.max_agents:
+            raise ValueError("The swarm has reached its agent limit.")
+        agent["delegation_id"] = delegation_id
+        self.agents[agent["id"]] = agent
+        try:
+            return self.assign_task(sender_id, agent["id"], task)
+        except Exception:
+            if agent["id"] not in self.jobs:
+                self.agents.pop(agent["id"])
+                self.engines.pop(agent["id"], None)
+                self.pause_signals.pop(agent["id"], None)
+            raise
+
+    async def _select_worker(self, engine: Engine, task: str, request_id: str) -> str:
+        routes = self.provider
+        assert isinstance(routes, ModelRoutes)
+        store = engine.store
+        events = [
+            event for event in store.events() if event["payload"].get("request_id") == request_id
+        ]
+        for event in events:
+            if event["kind"] == "worker_model_selected":
+                return str(event["payload"]["model"])
+        saved = next(
+            (event["payload"] for event in events if event["kind"] == "selection_reply"), None
+        )
+        if saved is None and any(event["kind"] == "selection_request" for event in events):
+            raise ValueError("The previous selection outcome is unknown. Inspect the expense log.")
+
+        budget = BudgetedProvider(self, routes, engine.agent_id, engine.run_id)
+        prompts = files("clm_swarm").joinpath("prompts")
+        preview = replace(
+            engine._model_request(),
+            input=[
+                {
+                    "role": "user",
+                    "content": json.dumps(
+                        {
+                            "task": engine.context.task,
+                            "assignment": task,
+                            "constraints": engine.context.constraints,
+                            "team": self.team(engine.agent_id),
+                            "delegation_rules": prompts.joinpath("delegated-agent.md").read_text(),
+                        }
+                    ),
+                }
+            ],
+        )
+        outputs = self.settings.output_tokens
+        inputs = engine.request_token_estimate(preview) - outputs
+        profiles = load_profiles(routes)
+        quotes = {}
+        available = min(self.settings.agent_budget, budget.swarm_budget())
+        for model in profiles:
+            context_limit = WORKER_CONTEXT.get(model)
+            if not context_limit or not routes.route(model):
+                continue
+            if inputs + outputs > min(context_limit, self.settings.context_tokens):
+                continue
+            price = routes.quote(model, self.ledger, inputs, outputs)
+            if price <= available:
+                quotes[model] = price
+        if not quotes:
+            raise ValueError("No worker model meets the credential, context, and budget limits.")
+
+        if saved:
+            raw = saved["raw_usage"]
+        elif len(quotes) == 1:
+            raw = {"shortlist": list(quotes), "elapsed_seconds": 0, "error": None}
+        else:
+            request = SelectionRequest.build(
+                routes, task, {model: profiles[model] for model in quotes}
+            )
+            bound = len(json.dumps(request.body, ensure_ascii=False).encode()) + 512
+            reserve = self.ledger.estimate(
+                request.rate_model, Usage(bound, request.output_tokens, cache_write_tokens=bound)
+            )
+            if reserve is None:
+                raise ValueError("The selector has no verified price.")
+            async with budget.reserve(reserve):
+                store.append(
+                    "selection_request",
+                    {
+                        "request_id": request_id,
+                        "model": request.rate_model,
+                        "kind": "selection",
+                        "route": request.route,
+                        "eligible": list(quotes),
+                    },
+                )
+                try:
+                    reply = await request.complete(routes, request_id)
+                except (Exception, asyncio.CancelledError) as exc:
+                    self.ledger.record_unknown(
+                        engine.run_id,
+                        engine.agent_id,
+                        request_id,
+                        request.rate_model,
+                        "Selector request stopped before usage was verified.",
+                        request_id,
+                        kind="selection",
+                        route=request.route,
+                    )
+                    if isinstance(exc, asyncio.CancelledError):
+                        raise
+                    raise ValueError("Selector request failed. Inspect the expense log.") from exc
+                store.append("selection_reply", selection_reply_event(request_id, reply))
+                self.ledger.record(engine.run_id, engine.agent_id, reply, request_id)
+            raw = reply.raw_usage or {}
+
+        if raw["error"]:
+            raise ValueError(raw["error"])
+        if not raw["shortlist"]:
+            raise ValueError("The selector found no suitable model for this assignment.")
+        available = min(self.settings.agent_budget, budget.swarm_budget())
+        shortlist = [
+            model for model in quotes if model in raw["shortlist"] and quotes[model] <= available
+        ]
+        if not shortlist:
+            raise ValueError("No shortlisted model meets the assignment and remaining budget.")
+        model = min(shortlist, key=quotes.__getitem__)
+        charge = next(
+            (row["cost_usd"] for row in self.ledger.records() if row["request_id"] == request_id),
+            "0",
+        )
+        store.append(
+            "worker_model_selected",
+            {
+                "request_id": request_id,
+                "model": model,
+                "shortlist": raw["shortlist"],
+                "eligible": list(quotes),
+                "estimated_input_tokens": inputs,
+                "output_allowance": outputs,
+                "estimated_costs_usd": {key: str(value) for key, value in quotes.items()},
+                "selector_cost_usd": charge,
+                "elapsed_seconds": raw["elapsed_seconds"],
+            },
+        )
+        return model
+
     def _pending_children(self, agent_id: str) -> list[dict[str, Any]]:
         agent = self.get_agent(agent_id)
         return [
@@ -292,10 +471,10 @@ class Swarm:
             return "New team messages arrived during this request. Read them before finishing."
         return None
 
-    def create_agent(self, name: str, role: str) -> dict[str, Any]:
+    def _new_agent(self, name: str, role: str) -> dict[str, Any]:
         if len(self.agents) >= self.settings.max_agents:
             raise ValueError("The swarm has reached its agent limit.")
-        if not name.strip() or len(name) > 48 or len(role) > 80:
+        if not isinstance(name, str) or not name.strip() or len(name) > 48 or len(role) > 80:
             raise ValueError("Use a name up to 48 characters and a role up to 80 characters.")
         agent: dict[str, Any] = {
             "id": str(uuid4()),
@@ -317,6 +496,10 @@ class Swarm:
             "root_run_id": None,
             "observations": [],
         }
+        return agent
+
+    def create_agent(self, name: str, role: str) -> dict[str, Any]:
+        agent = self._new_agent(name, role)
         self.agents[agent["id"]] = agent
         self.records.save_agent(agent)
         self.emit("agent.created", agent["id"], f"{agent['name']} joined")
@@ -328,6 +511,13 @@ class Swarm:
             output_tokens=self.settings.output_tokens,
             max_calls=self.settings.max_calls,
             max_cost_usd=self.settings.agent_budget,
+        )
+
+    def agent_model(self, agent: dict[str, Any]) -> str:
+        if agent.get("worker_model"):
+            return str(agent["worker_model"])
+        return (
+            self.provider.model if isinstance(self.provider, ModelRoutes) else self.settings.model
         )
 
     def _engine(self, agent: dict[str, Any], resume: bool = False) -> Engine:
@@ -344,9 +534,7 @@ class Swarm:
             "ledger": self.ledger,
             "tools": CodingTools(self, agent["id"]),
             "limits": self._limits(),
-            "model": self.provider.model
-            if isinstance(self.provider, ModelRoutes)
-            else self.settings.model,
+            "model": self.agent_model(agent),
             "on_event": lambda kind, payload: self._engine_event(agent["id"], kind, payload),
             "request_observations": lambda: json.dumps(self.team(agent["id"])),
             "completion_guard": lambda: self._completion_guard(agent["id"]),
@@ -414,6 +602,8 @@ class Swarm:
         signal = asyncio.Event()
         signal.set()
         self.pause_signals[agent_id] = signal
+        if agent.get("delegation_id"):
+            engine.save_checkpoint()
         self.records.save_agent(agent)
         self._launch(agent_id)
         self.emit("agent.task", agent_id, f"{agent['name']} started a task")
@@ -665,6 +855,7 @@ class Swarm:
             agents.append(
                 {
                     **agent,
+                    "model": self.agent_model(agent),
                     "cost_usd": summary["total_usd"],
                     "unpriced_calls": summary["unpriced_calls"],
                 }

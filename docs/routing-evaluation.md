@@ -21,7 +21,7 @@ The report starts with the task prompts, fixture hashes, and limits. It is
 updated after every trial. It includes the requested model, the actual model
 reported by the provider, worker expenses, elapsed time, and
 failed checks. Use `--output` to set the report path. By default, the command
-writes the report and the trial directories under `.clm/routing-evals`.
+writes the report and the trial directories under `.metacog/routing-evals`.
 
 Private checks run after the agent stops. They check the requested fixes,
 exact codes, order, and preserved files. The checks execute the generated
@@ -41,7 +41,7 @@ evidence for a change to the default policy.
 
 ## Live comparison on November 28, 2026
 
-This historical comparison included two experimental selectors that have since been removed.
+This historical comparison included two experimental selectors for per-turn selection. The current service uses selectors only when it creates a worker.
 Each configuration ran each task once in sequence. The fixed Gemini control ran
 after the four-policy comparison. All ten runs completed and passed all four
 checks for their task. Median time includes selection and worker calls. Cost is

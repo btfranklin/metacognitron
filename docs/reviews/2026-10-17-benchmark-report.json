@@ -34,8 +34,8 @@
       "duplicate_actions": 0,
       "tool_actions": 4,
       "summary_calls": 3,
-      "workspace": ".clm/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/summary/workspace",
-      "event_log": ".clm/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/summary/run/events.jsonl"
+      "workspace": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/summary/workspace",
+      "event_log": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/summary/run/events.jsonl"
     },
     {
       "task_id": "synthetic-routing",
@@ -62,8 +62,8 @@
       "duplicate_actions": 0,
       "tool_actions": 4,
       "summary_calls": 0,
-      "workspace": ".clm/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/clm/workspace",
-      "event_log": ".clm/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/clm/run/events.jsonl"
+      "workspace": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/clm/workspace",
+      "event_log": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/clm/run/events.jsonl"
     },
     {
       "task_id": "synthetic-routing",
@@ -90,8 +90,8 @@
       "duplicate_actions": 0,
       "tool_actions": 3,
       "summary_calls": 0,
-      "workspace": ".clm/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/append/workspace",
-      "event_log": ".clm/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/append/run/events.jsonl"
+      "workspace": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/append/workspace",
+      "event_log": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/append/run/events.jsonl"
     },
     {
       "task_id": "synthetic-routing",
@@ -118,8 +118,8 @@
       "duplicate_actions": 0,
       "tool_actions": 4,
       "summary_calls": 0,
-      "workspace": ".clm/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/clm/workspace",
-      "event_log": ".clm/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/clm/run/events.jsonl"
+      "workspace": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/clm/workspace",
+      "event_log": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/clm/run/events.jsonl"
     },
     {
       "task_id": "synthetic-routing",
@@ -146,8 +146,8 @@
       "duplicate_actions": 0,
       "tool_actions": 3,
       "summary_calls": 0,
-      "workspace": ".clm/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/append/workspace",
-      "event_log": ".clm/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/append/run/events.jsonl"
+      "workspace": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/append/workspace",
+      "event_log": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/append/run/events.jsonl"
     },
     {
       "task_id": "synthetic-routing",
@@ -174,8 +174,8 @@
       "duplicate_actions": 0,
       "tool_actions": 4,
       "summary_calls": 3,
-      "workspace": ".clm/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/summary/workspace",
-      "event_log": ".clm/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/summary/run/events.jsonl"
+      "workspace": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/summary/workspace",
+      "event_log": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/summary/run/events.jsonl"
     },
     {
       "task_id": "synthetic-routing",
@@ -202,8 +202,8 @@
       "duplicate_actions": 0,
       "tool_actions": 3,
       "summary_calls": 0,
-      "workspace": ".clm/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/append/workspace",
-      "event_log": ".clm/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/append/run/events.jsonl"
+      "workspace": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/append/workspace",
+      "event_log": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/append/run/events.jsonl"
     },
     {
       "task_id": "synthetic-routing",
@@ -230,8 +230,8 @@
       "duplicate_actions": 0,
       "tool_actions": 4,
       "summary_calls": 3,
-      "workspace": ".clm/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/summary/workspace",
-      "event_log": ".clm/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/summary/run/events.jsonl"
+      "workspace": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/summary/workspace",
+      "event_log": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/summary/run/events.jsonl"
     },
     {
       "task_id": "synthetic-routing",
@@ -258,8 +258,8 @@
       "duplicate_actions": 0,
       "tool_actions": 4,
       "summary_calls": 0,
-      "workspace": ".clm/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/clm/workspace",
-      "event_log": ".clm/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/clm/run/events.jsonl"
+      "workspace": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/clm/workspace",
+      "event_log": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/clm/run/events.jsonl"
     }
   ],
   "treatment_summaries": {
@@ -378,5 +378,5 @@
       "note": "No paired cost conclusion: append did not meet the configured thresholds."
     }
   },
-  "report_path": ".clm/evaluations/benchmark-1b3511e96e61/report.json"
+  "report_path": ".metacog/evaluations/benchmark-1b3511e96e61/report.json"
 }

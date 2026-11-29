@@ -26,7 +26,7 @@ report = await run_evaluation(
     provider_factory=provider_factory,
     tools_factory=tools_factory,
     scorer=scorer,
-    root=".clm-evaluations",
+    root=".metacog-evaluations",
     model="gpt-6.1-sol",
     limits=Limits(context_tokens=24000, output_tokens=4096, max_calls=80),
     trials=3,
@@ -65,7 +65,7 @@ saved price table, not invoice guarantees. A provider error stops all later prov
 The command does not retry an unknown outcome.
 
 The runner initializes the tokenizer before calls. It saves a plan under
-`.clm/evaluations/` before the first request. The plan includes the task, fixture hashes,
+`.metacog/evaluations/` before the first request. The plan includes the task, fixture hashes,
 model, limits, and acceptance thresholds. Each trial has an isolated workspace and ledger.
 Current facts occur beyond the initial result preview. The model must retrieve all three
 saved outputs, preserve exact facts, and save a plain Python function.

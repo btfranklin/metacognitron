@@ -287,6 +287,7 @@ function renderAgent(agent: Agent): string {
       <div class="agent-title-wrap">
         <i class="status-led" style="--status-color:${color}" aria-hidden="true"></i>
         <div class="agent-title">${name}</div>
+        ${agent.model ? `<span class="agent-row-role">${escapeHtml(agent.model)}</span>` : ''}
       </div>
       <span class="status-pill" style="--status-color:${color}">${escapeHtml(prettyState(agent.status))}</span>
     </div>

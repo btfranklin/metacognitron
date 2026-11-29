@@ -1,7 +1,7 @@
 export type AgentStatus = 'idle' | 'thinking' | 'reading' | 'writing' | 'running' | 'editing_context' | 'sharing' | 'paused' | 'completed' | 'cancelled' | 'error' | 'blocked';
 export interface AgentMessage { role: 'user' | 'assistant'; text: string; time: string }
 export interface Agent {
-  id: string; name: string; role: string; status: AgentStatus; task: string; result: string;
+  id: string; name: string; role: string; model?: string; status: AgentStatus; task: string; result: string;
   error: string | null; context_tokens: number; context_limit: number; calls: number;
   cost_usd: string; unpriced_calls: number; messages: AgentMessage[]; activity: string;
 }

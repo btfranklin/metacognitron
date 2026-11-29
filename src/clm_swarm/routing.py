@@ -14,13 +14,22 @@ from .settings import Settings
 AUTO_CODE = "openrouter/auto-code"
 # Tool-capable worker models with verified context limits and local token prices.
 WORKER_CONTEXT = {
-    "openai/gpt-6.1-sol": 1_050_000,
+    "openai/gpt-6.2-sol": 1_050_000,
+    "openai/gpt-6.2-astra": 1_050_000,
+    "openai/gpt-6.1-terra": 1_050_000,
     "openai/gpt-6-luna": 1_050_000,
-    "openai/gpt-6-astra": 1_050_000,
-    "openai/gpt-5.4-mini": 400_000,
-    "openai/gpt-5.4-nano": 400_000,
-    "openai/gpt-4o-mini": 128_000,
     "google/gemini-4-hydrogen": 1_048_576,
+    "google/gemini-4-neon": 1_048_576,
+    "google/gemini-4-argon": 1_048_576,
+    "google/gemini-4-carbon": 1_048_576,
+    "anthropic/claude-fable-5.2": 1_000_000,
+    "anthropic/claude-opus-5.5": 1_000_000,
+    "anthropic/claude-sonnet-5.5": 1_000_000,
+    "anthropic/claude-haiku-5.5": 1_000_000,
+    "mistralai/mistral-large-4-0": 1_048_576,
+    "moonshotai/kimi-k3.1-pro": 1_048_576,
+    "z-ai/glm-5.3": 1_048_576,
+    "deepseek/deepseek-v4.1-flash-1017": 1_048_576,
 }
 
 
@@ -64,7 +73,7 @@ class ModelRoutes:
             raise RunLimitError("Configure at least one candidate model.")
         price = {"prompt": 0.0, "completion": 0.0, "request": 0.0}
         for candidate in pool:
-            rates = ledger.rate_data["models"].get(candidate.split("/", 1)[-1])
+            rates = ledger.model_rates(candidate.split("/", 1)[-1])
             if not rates:
                 raise RunLimitError(f"No verified price for {candidate}.")
             price["prompt"] = max(

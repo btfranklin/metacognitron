@@ -7,12 +7,31 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
+DEFAULT_WORKER_MODELS = (
+    "openai/gpt-6.2-sol",
+    "openai/gpt-6.2-astra",
+    "openai/gpt-6.1-terra",
+    "openai/gpt-6-luna",
+    "google/gemini-4-hydrogen",
+    "google/gemini-4-neon",
+    "google/gemini-4-argon",
+    "google/gemini-4-carbon",
+    "anthropic/claude-fable-5.2",
+    "anthropic/claude-opus-5.5",
+    "anthropic/claude-sonnet-5.5",
+    "anthropic/claude-haiku-5.5",
+    "mistralai/mistral-large-4-0",
+    "moonshotai/kimi-k3.1-pro",
+    "z-ai/glm-5.3",
+    "deepseek/deepseek-v4.1-flash-1017",
+)
+
 
 @dataclass
 class Settings:
     workspace: Path
     state_dir: Path
-    model: str = "gpt-6.1-sol"
+    model: str = "gpt-6.2-sol"
     api_key: str = field(default="", repr=False)
     organization: str | None = None
     base_url: str = "https://api.openai.com/v1"
@@ -26,7 +45,9 @@ class Settings:
     web_dist: Path = Path("web/dist")
 
     routing_policy: str = "fixed"
-    candidates: tuple[str, ...] = ("openai/gpt-6.1-sol", "google/gemini-4-hydrogen")
+    candidates: tuple[str, ...] = DEFAULT_WORKER_MODELS
+    model_catalog: Path | None = None
+    google_selector_model: str = "gemini-4-hydrogen"
     auto_code_models: tuple[str, ...] = ()
     google_key: str = field(default="", repr=False)
     openrouter_key: str = field(default="", repr=False)
@@ -56,11 +77,15 @@ class Settings:
 
         settings = cls(
             workspace=(root / value("CLM_WORKSPACE", "workspace")).resolve(),
-            state_dir=(root / value("CLM_STATE_DIR", ".clm")).resolve(),
-            model=value("CLM_MODEL", "gpt-6.1-sol"),
+            state_dir=(root / value("CLM_STATE_DIR", ".metacog")).resolve(),
+            model=value("CLM_MODEL", "gpt-6.2-sol"),
             api_key=credential("OPENAI_API_KEY"),
             google_key=credential("GEMINI_API_KEY", "GOOGLE_API_KEY"),
             openrouter_key=credential("OPENROUTER_API_KEY"),
+            model_catalog=(root / value("CLM_MODEL_CATALOG", "")).resolve()
+            if config.get("CLM_MODEL_CATALOG")
+            else None,
+            google_selector_model=value("CLM_GOOGLE_SELECTOR_MODEL", "gemini-4-hydrogen"),
             auto_code_models=tuple(
                 m.strip() for m in value("CLM_AUTO_CODE_MODELS", "").split(",") if m.strip()
             ),
@@ -68,9 +93,7 @@ class Settings:
             candidates=tuple(
                 dict.fromkeys(
                     model.strip()
-                    for model in value(
-                        "CLM_CANDIDATES", "openai/gpt-6.1-sol,google/gemini-4-hydrogen"
-                    ).split(",")
+                    for model in value("CLM_CANDIDATES", ",".join(DEFAULT_WORKER_MODELS)).split(",")
                     if model.strip()
                 )
             ),

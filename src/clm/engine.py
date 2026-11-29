@@ -865,7 +865,7 @@ class Engine:
         except TypeError, ValueError:
             return str(result)
 
-    async def checkpoint(self) -> str:
+    def save_checkpoint(self) -> tuple[str, int]:
         state = {
             "run_id": self.run_id,
             "agent_id": self.agent_id,
@@ -887,10 +887,12 @@ class Engine:
             "event_position": self.store.event_count,
         }
         path = self.store.save_checkpoint(state)
-        await self._emit(
-            "checkpoint_saved", {"path": str(path), "event_position": state["event_position"]}
-        )
-        return str(path)
+        return str(path), self.store.event_count
+
+    async def checkpoint(self) -> str:
+        path, position = self.save_checkpoint()
+        await self._emit("checkpoint_saved", {"path": path, "event_position": position})
+        return path
 
     @classmethod
     def resume(

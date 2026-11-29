@@ -60,6 +60,21 @@ pool and rejects per-request fees. To restrict Auto Code to specific model IDs, 
 coding model. The expense log identifies worker calls, routes, and
 served models. See the [routing comparison](docs/routing-evaluation.md).
 
+### Delegated workers
+
+The harness selects a fixed model when an agent creates a worker. By default,
+it considers the current-generation models in the packaged YAML model catalog.
+Set `CLM_CANDIDATES` to select a subset. OpenAI and Gemini models use direct
+keys when available. The other catalog models use OpenRouter.
+Set `CLM_MODEL_CATALOG` to supply a replacement catalog with the same structure.
+`CLM_GOOGLE_SELECTOR_MODEL` sets the priced Gemini model for Google-only selection.
+
+The harness calls a selector when two or more models qualify. It sends the assignment
+and the eligible profiles to OpenAI Decisions, OpenRouter Jev, or Gemini, in that order
+of key availability. It uses the lowest estimated first-turn cost among the models the
+selector approves. The selection is charged to the parent run. The worker keeps its
+model for later tasks. The agent inspector shows the model.
+
 ## Components
 
 | Location | Responsibility |
@@ -78,7 +93,7 @@ server conversation to restore discarded history.
 
 ## State and expenses
 
-The service saves local state in `.clm/`:
+The service saves local state in `.metacog/`:
 
 ```text
 swarm.sqlite                    agents, shared context, UI events, and workspace settings

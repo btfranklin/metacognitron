@@ -89,10 +89,10 @@ async def test_gemini_replays_tool_thought_signature_with_tool_result():
 
 @pytest.mark.parametrize(
     ("served_model", "status"),
-    [("openai/gpt-6.1-sol", "completed"), ("unexpected/model", "unexpected_model")],
+    [("openai/gpt-6.2-sol", "completed"), ("unexpected/model", "unexpected_model")],
 )
 async def test_openrouter_sends_limits_and_keeps_served_model_and_cost(served_model, status):
-    allowed = ("openai/gpt-6.1-sol", "google/gemini-4-hydrogen")
+    allowed = ("openai/gpt-6.2-sol", "google/gemini-4-hydrogen")
     prices = {"prompt": 1.75, "completion": 14.0}
     metadata = {"pipeline": [{"type": "jev-router"}]}
 

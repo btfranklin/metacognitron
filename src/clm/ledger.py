@@ -38,7 +38,7 @@ class ExpenseLedger:
         replies = {
             event["payload"]["request_id"]: event["payload"]
             for event in events
-            if event["kind"] == "model_reply"
+            if event["kind"] in {"model_reply", "selection_reply"}
         }
         rejected = {
             event["payload"]["request_id"]
@@ -84,8 +84,17 @@ class ExpenseLedger:
                 )
         return [key for key in requests if key not in replies and key not in rejected]
 
-    def estimate(self, model: str, usage: Any, service_tier: str = "default") -> Decimal | None:
-        rates = self.rate_data["models"].get(model)
+    def model_rates(self, model: str, on: str | None = None) -> dict[str, str] | None:
+        date = on or datetime.now(UTC).date().isoformat()
+        promotion = self.rate_data.get("promotions", {}).get(model)
+        if promotion and date <= promotion["through"]:
+            return promotion["rates"]
+        return self.rate_data["models"].get(model)
+
+    def estimate(
+        self, model: str, usage: Any, service_tier: str = "default", *, on: str | None = None
+    ) -> Decimal | None:
+        rates = self.model_rates(model, on)
         if rates is None:
             return None
         if usage.cached_input_tokens + usage.cache_write_tokens > usage.input_tokens:
@@ -144,7 +153,8 @@ class ExpenseLedger:
             "cost_usd": None,
             "unpriced_reason": None,
         }
-        rates = self.rate_data["models"].get(model)
+        rate_date = row["recorded_at"][:10]
+        rates = self.model_rates(model, rate_date)
         if row["route"] == "openrouter":
             cost = raw.get("cost")
             if isinstance(cost, (str, float, int)) and not isinstance(cost, bool):
@@ -179,7 +189,7 @@ class ExpenseLedger:
             else:
                 row["context_rate"] = "short"
             rate = {key: value * multiplier for key, value in rate.items()}
-            cost = self.estimate(model, usage, reply.service_tier)
+            cost = self.estimate(model, usage, reply.service_tier, on=rate_date)
             row["rates_per_million"] = {key: str(value) for key, value in rate.items()}
             row["cost_usd"] = (
                 str(cost.quantize(Decimal("0.0000000001"))) if cost is not None else None

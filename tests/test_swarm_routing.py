@@ -16,8 +16,8 @@ from clm_swarm.settings import Settings
     [
         ("a", "g", "r", "google/gemini-4-hydrogen", "google"),
         ("a", "", "r", "google/gemini-4-hydrogen", "openrouter"),
-        ("", "", "r", "openai/gpt-6.1-sol", "openrouter"),
-        ("", "g", "", "openai/gpt-6.1-sol", None),
+        ("", "", "r", "openai/gpt-6.2-sol", "openrouter"),
+        ("", "g", "", "openai/gpt-6.2-sol", None),
     ],
 )
 async def test_direct_key_has_priority(tmp_path, openai, google, router, target, route):

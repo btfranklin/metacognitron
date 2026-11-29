@@ -142,7 +142,7 @@ class CodingTools:
         relative = Path(name)
         if relative.is_absolute() or ".." in relative.parts or not name:
             raise ValueError("Use a relative path inside the workspace.")
-        if any(part in {".git", ".clm", ".venv", "node_modules"} for part in relative.parts):
+        if any(part in {".git", ".metacog", ".venv", "node_modules"} for part in relative.parts):
             raise ValueError("This directory is outside the task file boundary.")
         if any(
             (part == ".env" or part.startswith(".env.")) and part != ".env.example"
@@ -173,7 +173,7 @@ class CodingTools:
             dirs[:] = [
                 d
                 for d in dirs
-                if d not in {".git", ".clm", ".venv", "node_modules"}
+                if d not in {".git", ".metacog", ".venv", "node_modules"}
                 and not (Path(directory) / d).is_symlink()
             ]
             for name in files:
@@ -290,12 +290,10 @@ class CodingTools:
                 {"agent_id": agent["id"], "run_id": agent["run_id"], "status": agent["status"]}
             )
         if name == "delegate_task":
-            task = arguments["task"]
-            if not isinstance(task, str) or not task.strip() or len(task) > 24000:
-                raise ValueError("Use task text from 1 to 24000 characters.")
-            agent = self.swarm.create_agent(arguments["name"], "Worker")
-            self.swarm.assign_task(self.agent_id, agent["id"], task)
-            return json.dumps({"agent_id": agent["id"], "status": "thinking"})
+            agent = await self.swarm.delegate_task(
+                self.agent_id, arguments["name"], arguments["task"], call_id
+            )
+            return json.dumps({"agent_id": agent["id"], "status": agent["status"]})
         if name == "inspect_agent":
             return json.dumps(self.swarm.get_agent(arguments["agent_id"]))
         if name == "wait_for_agent":

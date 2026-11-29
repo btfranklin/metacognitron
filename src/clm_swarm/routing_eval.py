@@ -273,8 +273,9 @@ async def _trial(
     }
 
 
-async def run(output: Path, policies: list[str], repeats: int) -> Path:
+async def run(output: Path | None, policies: list[str], repeats: int) -> Path:
     base = Settings.load()
+    output = (output or base.state_dir / "routing-evals" / f"{time.time_ns()}.json").resolve()
     if not (base.api_key or base.google_key or base.openrouter_key):
         raise ValueError("No model key is available. Configure credentials before starting.")
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -332,8 +333,7 @@ def main() -> None:
     args = parser.parse_args()
     if args.repeats < 1 or len(args.policies) != len(set(args.policies)):
         parser.error("Use one or more repeats and list each policy once.")
-    output = args.output or Path(".clm/routing-evals") / f"{time.time_ns()}.json"
-    print(asyncio.run(run(output.resolve(), args.policies, args.repeats)))
+    print(asyncio.run(run(args.output, args.policies, args.repeats)))
 
 
 if __name__ == "__main__":

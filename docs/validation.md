@@ -106,7 +106,7 @@ The function checks inclusive bounds and raises `ValueError` for reversed bounds
 Atlas published the exact test output in the `clamp-verification` shared entry.
 Direct user steering reached the active run before a later model request.
 
-The completed run is `cfd835ad-3b50-4fe6-bc77-ee7f41f865e2` in `.clm/runs/`.
+The completed run is `cfd835ad-3b50-4fe6-bc77-ee7f41f865e2` in `.metacog/runs/`.
 Its complete test output is saved as:
 
 ```text
@@ -165,7 +165,7 @@ artifact:7383ef6cb57206e3120e403613692cc2739ed837431aa2e1a09c25cf44d08157
 artifact:b776a43b42c29ed761556e812b518faec25ebdec5e1ebd13179db79d0f69e077
 ```
 
-The local record `.clm/live-team-check.json` contains the submitted task, before and after
+The local record `.metacog/live-team-check.json` contains the submitted task, before and after
 state, run IDs, acceptance checks, and per-run expenses. The live team check used 43 calls
 with an estimated cost of $1.1033224 and no unknown cost records. This is a usage-based
 estimate, not an invoice total. Message continuation, restart recovery, cancellation,
@@ -200,7 +200,7 @@ has an eligible paired cost comparison. No cost-saving conclusion is supported.
 The saved [plan](reviews/2026-10-17-benchmark-plan.json) and
 [report](reviews/2026-10-17-benchmark-report.json) are retained with these documents.
 Full local request, reply, artifact, and expense records remain under
-`.clm/evaluations/benchmark-1b3511e96e61/`. This is one synthetic task with three trials,
+`.metacog/evaluations/benchmark-1b3511e96e61/`. This is one synthetic task with three trials,
 not a general coding evaluation. The run does not establish broad quality or latency gains.
 
 ## Limits of this evidence

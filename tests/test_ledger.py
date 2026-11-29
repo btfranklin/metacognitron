@@ -152,3 +152,11 @@ def test_recovery_can_restore_usage_from_a_complete_response_event(tmp_path: Pat
     assert summary["output_tokens"] == 7
     assert ledger.records()[0]["raw_usage"] == {"input_tokens": 20, "output_tokens": 7}
     assert store.events_path.read_bytes() == original_events
+
+
+def test_gemini_introductory_rate_expires(tmp_path):
+    ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
+    usage = Usage(input_tokens=1_000_000, output_tokens=0)
+    for model in ("gemini-4-argon", "gemini-4-carbon"):
+        assert ledger.estimate(model, usage, on="2026-11-30") == Decimal("2")
+        assert ledger.estimate(model, usage, on="2026-12-01") == Decimal("4")
