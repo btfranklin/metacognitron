@@ -60,7 +60,7 @@ def create_app(
         yield
         await swarm.close()
 
-    app = FastAPI(title="Context Swarm", lifespan=lifespan)
+    app = FastAPI(title="Metacognitron", lifespan=lifespan)
     app.state.swarm = swarm
     app.add_middleware(
         TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"]

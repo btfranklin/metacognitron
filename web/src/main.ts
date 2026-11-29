@@ -45,7 +45,7 @@ const mutations = new MutationJournal();
 root.innerHTML = `
 <div class="app-shell">
   <nav class="edge-nav" aria-label="Workbench navigation">
-    <div class="brand-mark" aria-label="Context Language Models">C</div>
+    <div class="brand-mark" aria-label="Metacognitron">M</div>
     <button class="nav-action" data-view="agents" aria-label="Agents" aria-current="page" title="Agents">${icon('nodes')}</button>
     <button class="nav-action" data-view="shared" aria-label="Shared context" title="Shared context">${icon('grid')}</button>
     <button class="nav-action" data-view="costs" aria-label="Expenses" title="Expenses">${icon('wallet')}</button>

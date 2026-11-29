@@ -1,4 +1,4 @@
-# Context Language Models
+# Metacognitron
 
 A local coding swarm with editable context, saved evidence, expense records, and a 3D interface.
 The CLM library in `src/clm` is independent of the swarm service and browser interface.

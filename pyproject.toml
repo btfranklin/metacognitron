@@ -1,5 +1,5 @@
 [project]
-name = "context-language-models"
+name = "metacognitron"
 version = "0.1.0"
 description = "Editable context models and a visual coding swarm."
 readme = "README.md"
