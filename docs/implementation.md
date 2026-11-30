@@ -1,12 +1,10 @@
 # Implementation and acceptance
 
-From the project root, the source document is `../../docs/CONTEXT_LANGUAGE_MODELS.md`
-in the Development docs library.
 This project implements the context editing harness and a coding swarm. It does not change model weights or inference caches.
 
 ## Required evidence
 
-- The CLM module can run with a fake provider. An accepted edit changes the next request.
+- The agent core can run with a fake provider. An accepted edit changes the next request.
 - Protected user instructions survive edits. Invalid edits leave the last valid state.
 - Original tool results remain retrievable. Tool calls and results form valid request pairs.
 - Checkpoints preserve context, log position, and outcomes. Unknown actions do not run again.
@@ -21,7 +19,7 @@ This project implements the context editing harness and a coding swarm. It does 
 
 ## Module contract
 
-The public CLM API uses these records:
+The public Metacognitron API uses these records:
 
 ```python
 ToolCall(id: str, name: str, arguments: dict)

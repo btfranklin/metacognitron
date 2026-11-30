@@ -4,8 +4,8 @@ from typing import Any
 
 import pytest
 
-from clm import Engine, ExpenseLedger, ModelReply, ModelRequest, RunStore
-from clm.models import ToolCall, Usage
+from metacognitron.core import Engine, ExpenseLedger, ModelReply, ModelRequest, RunStore
+from metacognitron.core.models import ToolCall, Usage
 
 FIXED_MODEL = "gpt-6-luna"
 AUTO_CODE = "openrouter/auto-code"

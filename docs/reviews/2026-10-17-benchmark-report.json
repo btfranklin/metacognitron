@@ -34,13 +34,13 @@
       "duplicate_actions": 0,
       "tool_actions": 4,
       "summary_calls": 3,
-      "workspace": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/summary/workspace",
-      "event_log": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/summary/run/events.jsonl"
+      "workspace": ".metacognitron/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/summary/workspace",
+      "event_log": ".metacognitron/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/summary/run/events.jsonl"
     },
     {
       "task_id": "synthetic-routing",
       "trial": 1,
-      "treatment": "clm",
+      "treatment": "model-directed",
       "status": "completed",
       "stop_reason": null,
       "score": 1.0,
@@ -62,8 +62,8 @@
       "duplicate_actions": 0,
       "tool_actions": 4,
       "summary_calls": 0,
-      "workspace": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/clm/workspace",
-      "event_log": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/clm/run/events.jsonl"
+      "workspace": ".metacognitron/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/model-directed/workspace",
+      "event_log": ".metacognitron/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/model-directed/run/events.jsonl"
     },
     {
       "task_id": "synthetic-routing",
@@ -90,13 +90,13 @@
       "duplicate_actions": 0,
       "tool_actions": 3,
       "summary_calls": 0,
-      "workspace": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/append/workspace",
-      "event_log": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/append/run/events.jsonl"
+      "workspace": ".metacognitron/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/append/workspace",
+      "event_log": ".metacognitron/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-001/append/run/events.jsonl"
     },
     {
       "task_id": "synthetic-routing",
       "trial": 2,
-      "treatment": "clm",
+      "treatment": "model-directed",
       "status": "completed",
       "stop_reason": null,
       "score": 1.0,
@@ -118,8 +118,8 @@
       "duplicate_actions": 0,
       "tool_actions": 4,
       "summary_calls": 0,
-      "workspace": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/clm/workspace",
-      "event_log": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/clm/run/events.jsonl"
+      "workspace": ".metacognitron/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/model-directed/workspace",
+      "event_log": ".metacognitron/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/model-directed/run/events.jsonl"
     },
     {
       "task_id": "synthetic-routing",
@@ -146,8 +146,8 @@
       "duplicate_actions": 0,
       "tool_actions": 3,
       "summary_calls": 0,
-      "workspace": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/append/workspace",
-      "event_log": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/append/run/events.jsonl"
+      "workspace": ".metacognitron/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/append/workspace",
+      "event_log": ".metacognitron/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/append/run/events.jsonl"
     },
     {
       "task_id": "synthetic-routing",
@@ -174,8 +174,8 @@
       "duplicate_actions": 0,
       "tool_actions": 4,
       "summary_calls": 3,
-      "workspace": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/summary/workspace",
-      "event_log": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/summary/run/events.jsonl"
+      "workspace": ".metacognitron/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/summary/workspace",
+      "event_log": ".metacognitron/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-002/summary/run/events.jsonl"
     },
     {
       "task_id": "synthetic-routing",
@@ -202,8 +202,8 @@
       "duplicate_actions": 0,
       "tool_actions": 3,
       "summary_calls": 0,
-      "workspace": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/append/workspace",
-      "event_log": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/append/run/events.jsonl"
+      "workspace": ".metacognitron/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/append/workspace",
+      "event_log": ".metacognitron/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/append/run/events.jsonl"
     },
     {
       "task_id": "synthetic-routing",
@@ -230,13 +230,13 @@
       "duplicate_actions": 0,
       "tool_actions": 4,
       "summary_calls": 3,
-      "workspace": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/summary/workspace",
-      "event_log": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/summary/run/events.jsonl"
+      "workspace": ".metacognitron/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/summary/workspace",
+      "event_log": ".metacognitron/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/summary/run/events.jsonl"
     },
     {
       "task_id": "synthetic-routing",
       "trial": 3,
-      "treatment": "clm",
+      "treatment": "model-directed",
       "status": "completed",
       "stop_reason": null,
       "score": 1.0,
@@ -258,8 +258,8 @@
       "duplicate_actions": 0,
       "tool_actions": 4,
       "summary_calls": 0,
-      "workspace": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/clm/workspace",
-      "event_log": ".metacog/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/clm/run/events.jsonl"
+      "workspace": ".metacognitron/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/model-directed/workspace",
+      "event_log": ".metacognitron/evaluations/benchmark-1b3511e96e61/synthetic-routing/trial-003/model-directed/run/events.jsonl"
     }
   ],
   "treatment_summaries": {
@@ -323,7 +323,7 @@
       "eligible": true,
       "eligibility_reasons": []
     },
-    "clm": {
+    "model-directed": {
       "runs": 3,
       "completed_runs": 3,
       "stopped_runs": 0,
@@ -365,7 +365,7 @@
       "exact_retention_delta_vs_append": 0.33333333333333337,
       "note": "No paired cost conclusion: append did not meet the configured thresholds."
     },
-    "clm": {
+    "model-directed": {
       "comparison_available": false,
       "eligible": false,
       "relative_cost_change_vs_append": 0.08533891589677596,
@@ -378,5 +378,5 @@
       "note": "No paired cost conclusion: append did not meet the configured thresholds."
     }
   },
-  "report_path": ".metacog/evaluations/benchmark-1b3511e96e61/report.json"
+  "report_path": ".metacognitron/evaluations/benchmark-1b3511e96e61/report.json"
 }

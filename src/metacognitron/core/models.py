@@ -1,4 +1,4 @@
-"""Small provider-neutral records used by the CLM harness."""
+"""Small provider-neutral records used by the agent core."""
 
 from __future__ import annotations
 

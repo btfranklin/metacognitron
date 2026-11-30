@@ -5,12 +5,12 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from clm import ExpenseLedger, RunStore
-from clm_swarm.api import create_app
-from clm_swarm.routing import ModelRoutes
-from clm_swarm.selection import SelectionRequest, selection_reply_event
-from clm_swarm.settings import Settings
-from clm_swarm.swarm import Swarm
+from metacognitron.core import ExpenseLedger, RunStore
+from metacognitron.swarm.api import create_app
+from metacognitron.swarm.routing import ModelRoutes
+from metacognitron.swarm.selection import SelectionRequest, selection_reply_event
+from metacognitron.swarm.settings import Settings
+from metacognitron.swarm.swarm import Swarm
 
 SOL = "openai/gpt-6.2-sol"
 LUNA = "openai/gpt-6-luna"
@@ -268,8 +268,8 @@ async def test_interrupted_selection_recovery_does_not_retry(tmp_path):
 
 
 async def test_default_models_have_profiles_prices_and_provider_routes(tmp_path):
-    from clm_swarm.routing import WORKER_CONTEXT
-    from clm_swarm.selection import load_profiles
+    from metacognitron.swarm.routing import WORKER_CONTEXT
+    from metacognitron.swarm.selection import load_profiles
 
     routes = ModelRoutes(
         Settings(tmp_path, tmp_path / "state", api_key="a", google_key="g", openrouter_key="r")

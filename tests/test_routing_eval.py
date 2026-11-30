@@ -2,11 +2,11 @@ from uuid import uuid4
 
 import pytest
 
-from clm import ModelReply, ToolCall, Usage
-from clm_swarm import routing_eval
-from clm_swarm.api import create_app
-from clm_swarm.routing_eval import CASES, CONTROL_FILE, _fixture, _grade, _summary
-from clm_swarm.settings import Settings
+from metacognitron.core import ModelReply, ToolCall, Usage
+from metacognitron.swarm import routing_eval
+from metacognitron.swarm.api import create_app
+from metacognitron.swarm.routing_eval import CASES, CONTROL_FILE, _fixture, _grade, _summary
+from metacognitron.swarm.settings import Settings
 
 
 @pytest.mark.parametrize(

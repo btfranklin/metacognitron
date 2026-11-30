@@ -6,10 +6,10 @@ from uuid import uuid4
 import httpx
 import pytest
 
-from clm import ModelReply, ToolCall, Usage
-from clm_swarm.api import create_app
-from clm_swarm.settings import Settings
-from clm_swarm.swarm import Swarm
+from metacognitron.core import ModelReply, ToolCall, Usage
+from metacognitron.swarm.api import create_app
+from metacognitron.swarm.settings import Settings
+from metacognitron.swarm.swarm import Swarm
 
 
 class ScriptProvider:

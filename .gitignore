@@ -17,8 +17,8 @@ dist/
 .env
 .env.*
 !.env.example
-.metacog/
-.metacog-*/
+.metacognitron/
+.metacognitron-*/
 /.hallmark/
 /workspace/
 *.log

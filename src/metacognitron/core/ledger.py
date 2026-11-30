@@ -21,7 +21,7 @@ class ExpenseLedger:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        rate_file = files("clm").joinpath("rates.json")
+        rate_file = files("metacognitron.core").joinpath("rates.json")
         self.rate_data = json.loads(rate_file.read_text(encoding="utf-8"))
 
     def records(self) -> list[dict[str, Any]]:

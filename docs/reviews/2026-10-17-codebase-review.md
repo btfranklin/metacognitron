@@ -5,7 +5,7 @@ This review retains its original findings and evidence.
 
 Review date: 2026-10-17, America/Phoenix.
 
-Scope: the current implementation in `src/clm`, `src/clm_swarm`, `web`, tests,
+Scope: the current implementation in `src/metacognitron/core`, `src/metacognitron/swarm`, `web`, tests,
 package configuration, and project documents. The implementation was untracked in
 Git at review time. This is a review of the current files, not a branch diff.
 The review used three specialists and a lead reviewer. Their scopes were core
@@ -19,8 +19,8 @@ Six findings are verified: two High and four Medium. No Critical finding was est
 
 ### F1 — High: a pending response can act after the user withdraws permission
 
-Evidence: `src/clm_swarm/swarm.py:419–423`, `src/clm/engine.py:445–483`, and
-`src/clm_swarm/tools.py:188–200`.
+Evidence: `src/metacognitron/swarm/swarm.py:419–423`, `src/metacognitron/core/engine.py:445–483`, and
+`src/metacognitron/swarm/tools.py:188–200`.
 
 A direct user message updates protected context while a provider request is in
 flight. When that request returns, the engine does not check whether its protected
@@ -38,7 +38,7 @@ after one request with the old answer. The correction was saved in protected
 context, but the model never received it.
 
 This conflicts with the instruction to follow a correction before the next action
-in `src/clm_swarm/prompts/coding-agent.md:39`. It is an authority and timing defect,
+in `src/metacognitron/swarm/prompts/coding-agent.md:39`. It is an authority and timing defect,
 not a model-quality problem.
 
 Smallest useful correction: retain the protected-instruction state used by each
@@ -54,8 +54,8 @@ contains the correction. Keep the original response and its usage record.
 
 ### F2 — High: process-loss recovery omits unknown expense records
 
-Evidence: `src/clm/engine.py:937–949`, `src/clm_swarm/swarm.py:54–59`, and
-`src/clm_swarm/swarm.py:101–106`.
+Evidence: `src/metacognitron/core/engine.py:937–949`, `src/metacognitron/swarm/swarm.py:54–59`, and
+`src/metacognitron/swarm/swarm.py:101–106`.
 
 Resume detects a saved request without a saved response. It appends a
 `provider_attempt_unknown` event and stops that run. It does not add the matching
@@ -84,7 +84,7 @@ false unknown charge.
 
 ### F3 — Medium: placeholder output rejects valid context reductions
 
-Evidence: `src/clm/engine.py:478–483` and `src/clm/engine.py:606–613`.
+Evidence: `src/metacognitron/core/engine.py:478–483` and `src/metacognitron/core/engine.py:606–613`.
 
 Before tool execution, the engine fills each tool-result slot with 12,000 `x`
 characters. `edit_context` validates the next request while its own placeholder
@@ -111,8 +111,8 @@ without changing the last valid context.
 
 ### F4 — Medium: a stopped task's queued correction reaches a new task
 
-Evidence: `src/clm_swarm/swarm.py:419–423`, `src/clm_swarm/swarm.py:323–337`, and
-`src/clm_swarm/swarm.py:479–480`.
+Evidence: `src/metacognitron/swarm/swarm.py:419–423`, `src/metacognitron/swarm/swarm.py:323–337`, and
+`src/metacognitron/swarm/swarm.py:479–480`.
 
 When an engine is done, a user message enters `pending_user_messages`.
 `start_task` replaces the task and run identity but retains that queue. The new
@@ -191,10 +191,10 @@ These items are not additional verified defects.
 ### Whole-log reads can make request fitting expensive
 
 `Engine._input` reads the full event log on each request estimate
-(`src/clm/engine.py:164–211`). `_fit_observation` repeats estimates during a binary
-search (`src/clm/engine.py:490–520`). Completed tool outputs are saved in both the
+(`src/metacognitron/core/engine.py:164–211`). `_fit_observation` repeats estimates during a binary
+search (`src/metacognitron/core/engine.py:490–520`). Completed tool outputs are saved in both the
 event payload and the artifact store. Expense summaries also read the complete
-ledger (`src/clm/ledger.py:25–30`, `186–210`).
+ledger (`src/metacognitron/core/ledger.py:25–30`, `186–210`).
 
 The current limits bound a task, but saved swarm expenses accumulate across tasks.
 No latency failure was measured. Retain the simple storage design for now. If a
@@ -206,7 +206,7 @@ without a measurement.
 ### Interrupted JSONL writes need a recovery test
 
 `RunStore.events` and `ExpenseLedger.records` parse every nonempty line as complete
-JSON (`src/clm/store.py:39–43`, `src/clm/ledger.py:25–30`). File flush and `fsync`
+JSON (`src/metacognitron/core/store.py:39–43`, `src/metacognitron/core/ledger.py:25–30`). File flush and `fsync`
 reduce exposure, but they do not provide a reader policy for a partial final row.
 The review did not force an operating-system crash during a write.
 
@@ -217,7 +217,7 @@ from corruption in an earlier record. Do not silently discard unknown usage.
 ### Cross-task evidence reuse needs an explicit boundary
 
 Shared notes persist, but `read_agent_artifact` reads the author's current run
-(`src/clm_swarm/tools.py:300–307`). After agent reuse, a note can refer to an older
+(`src/metacognitron/swarm/tools.py:300–307`). After agent reuse, a note can refer to an older
 artifact that this tool cannot locate. Active coordinator reservation limits the
 current exposure. No cross-task evidence-reuse contract was established.
 
@@ -235,11 +235,11 @@ and add direct lookup for that run. A general knowledge service is not justified
 ## Roadmap and design alignment
 
 The review used `AGENTS.md`, `README.md`, the four project documents, and the local
-source design document at `../../docs/CONTEXT_LANGUAGE_MODELS.md`. The source
+source design document in the Development docs library. The source
 document is a proposal and research summary, not current acceptance evidence.
 Its external paper claims were not independently rechecked.
 
-The implementation supports the intended boundaries. `clm` imports no swarm or
+The implementation supports the intended boundaries. the agent core imports no swarm or
 web code. Provider requests use explicit records. Authored prompts are packaged
 Markdown. Original outputs, action records, protected instructions, and editable
 context have separate roles. The swarm owns scheduling and workspace tools; the
@@ -248,7 +248,7 @@ browser consumes actual state. No broad architectural replacement is warranted.
 The implementation also provides all three evaluation treatments and explicit
 thresholds. The source proposal called for paired single-agent evaluation before
 swarm expansion. The swarm exists, but no live paired benchmark is recorded in
-`docs/validation.md`. This is an acceptance gap, not evidence that CLM improves or
+`docs/validation.md`. This is an acceptance gap, not evidence that model-directed edits improve or
 reduces quality. The README correctly makes no general savings claim.
 
 ## Open questions and residual risk

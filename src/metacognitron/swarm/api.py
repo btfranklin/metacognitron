@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
-from clm import RunStore
+from metacognitron.core import RunStore
 
 from .routing import ModelRoutes
 from .settings import Settings
@@ -161,7 +161,7 @@ def create_app(
     @app.get("/api/expenses.csv")
     async def expense_csv():
         path = swarm.ledger.export_csv(settings.state_dir / "exports" / "expenses.csv")
-        return FileResponse(path, media_type="text/csv", filename="clm-expenses.csv")
+        return FileResponse(path, media_type="text/csv", filename="metacognitron-expenses.csv")
 
     @app.post("/api/workspace")
     async def workspace(body: WorkspaceBody):

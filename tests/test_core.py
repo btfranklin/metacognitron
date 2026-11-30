@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from clm import (
+from metacognitron.core import (
     Engine,
     ExpenseLedger,
     Limits,

@@ -1,4 +1,4 @@
-"""One-agent CLM request loop with protected state and recoverable actions."""
+"""Request loop for one agent with protected state and recoverable actions."""
 
 from __future__ import annotations
 
@@ -77,7 +77,9 @@ class Engine:
         self._action_states: dict[str, str] = {}
         self._action_results: dict[str, str] = {}
         self._tool_definitions = self._definitions()
-        self._system_prompt = files("clm").joinpath("prompts/system.md").read_text(encoding="utf-8")
+        self._system_prompt = (
+            files("metacognitron.core").joinpath("prompts/system.md").read_text(encoding="utf-8")
+        )
 
     def _definitions(self) -> list[dict[str, Any]]:
         definitions = [
@@ -208,7 +210,9 @@ class Engine:
             host_records = [
                 {
                     "role": "developer",
-                    "content": files("clm").joinpath("prompts/action-records.md").read_text()
+                    "content": files("metacognitron.core")
+                    .joinpath("prompts/action-records.md")
+                    .read_text()
                     + json.dumps(records),
                 }
             ]
@@ -217,7 +221,7 @@ class Engine:
             observations = [
                 {
                     "role": "user",
-                    "content": files("clm")
+                    "content": files("metacognitron.core")
                     .joinpath("prompts/runtime-observations.md")
                     .read_text()
                     .format(observations=self.request_observations()),
@@ -273,7 +277,7 @@ class Engine:
             self._validate_tail(self.tail)
         estimated = self.request_token_estimate(request)
         if self.limits.context_tokens * 0.8 <= estimated <= self.limits.context_tokens:
-            notice = files("clm").joinpath("prompts/budget-notice.md").read_text()
+            notice = files("metacognitron.core").joinpath("prompts/budget-notice.md").read_text()
             notice_index = len(request.input) - len(self.tail)
             request.input.insert(
                 notice_index,
@@ -344,7 +348,7 @@ class Engine:
         while not self.done:
             try:
                 await self.step()
-            except (RunLimitError, asyncio.CancelledError):
+            except RunLimitError, asyncio.CancelledError:
                 self.save_checkpoint()
                 raise
             await self.checkpoint()
@@ -528,7 +532,7 @@ class Engine:
                 return reply
             if reason:
                 reference = self.store.save_artifact(reply.text)
-                self.context.working += "\n\n" + files("clm").joinpath(
+                self.context.working += "\n\n" + files("metacognitron.core").joinpath(
                     "prompts/completion-deferred.md"
                 ).read_text().format(reason=reason, reference=reference)
                 self.context.revision += 1

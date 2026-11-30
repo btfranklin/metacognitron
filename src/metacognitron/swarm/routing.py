@@ -5,9 +5,9 @@ from decimal import Decimal
 
 import httpx
 
-from clm import ExpenseLedger, ModelReply, ModelRequest, RunLimitError, Usage
-from clm.providers.chat import ChatCompletionsProvider
-from clm.providers.openai import OpenAIProvider
+from metacognitron.core import ExpenseLedger, ModelReply, ModelRequest, RunLimitError, Usage
+from metacognitron.core.providers.chat import ChatCompletionsProvider
+from metacognitron.core.providers.openai import OpenAIProvider
 
 from .settings import Settings
 
@@ -45,7 +45,7 @@ class ModelRoutes:
         self.settings = settings
         self.policy = settings.routing_policy
         if self.policy not in {"fixed", "auto-code"}:
-            raise ValueError(f"Unknown CLM routing policy: {self.policy}")
+            raise ValueError(f"Unknown routing policy: {self.policy}")
         self.keys = {
             "openai": settings.api_key,
             "google": settings.google_key,
@@ -55,7 +55,7 @@ class ModelRoutes:
         unknown = set(self.candidates).difference(WORKER_CONTEXT)
         if self.policy != "fixed" and (unknown or not self.candidates):
             raise ValueError(
-                f"Configure priced, tool-capable CLM candidates: {', '.join(WORKER_CONTEXT)}"
+                f"Configure priced, tool-capable worker models: {', '.join(WORKER_CONTEXT)}"
             )
         self.model = AUTO_CODE if self.policy == "auto-code" else canonical(settings.model)
         self.client = httpx.AsyncClient(timeout=120)

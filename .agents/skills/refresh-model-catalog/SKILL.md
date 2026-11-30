@@ -10,8 +10,8 @@ The catalog helps the harness select a worker that can complete a whole assignme
 
 ## Verify the available models
 
-- Start with the [current catalog](../../../src/clm_swarm/model-catalog.yaml) and the
-  [default settings](../../../src/clm_swarm/settings.py). Check the effective local model
+- Start with the [current catalog](../../../src/metacognitron/swarm/model-catalog.yaml) and the
+  [default settings](../../../src/metacognitron/swarm/settings.py). Check the effective local model
   and candidate IDs with `Settings.load()`. Print model IDs and key availability only.
 - Use current official sources to find the best models in each provider's current
   generation. Include current general-purpose, high-capability, and efficient models
@@ -54,8 +54,8 @@ The catalog helps the harness select a worker that can complete a whole assignme
 ## Apply and verify the refresh
 
 - Update the catalog, the default candidates and lead model in settings, the limits
-  in [routing](../../../src/clm_swarm/routing.py), and the
-  [rate table](../../../src/clm/rates.json) together. Update tracked example settings
+  in [routing](../../../src/metacognitron/swarm/routing.py), and the
+  [rate table](../../../src/metacognitron/core/rates.json) together. Update tracked example settings
   and affected tests. Preserve direct-key preference and stable model IDs for
   existing workers. Retain a retired rate when existing records, checkpoints, or
   ledger recovery still need it.

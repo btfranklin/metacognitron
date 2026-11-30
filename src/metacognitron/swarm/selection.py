@@ -8,13 +8,15 @@ from typing import Any
 
 import yaml
 
-from clm import ModelReply, Usage
+from metacognitron.core import ModelReply, Usage
 
 from .routing import ModelRoutes
 
 
 def load_profiles(routes: ModelRoutes) -> dict[str, str]:
-    path = routes.settings.model_catalog or files("clm_swarm").joinpath("model-catalog.yaml")
+    path = routes.settings.model_catalog or files("metacognitron.swarm").joinpath(
+        "model-catalog.yaml"
+    )
     catalog = yaml.safe_load(path.read_text(encoding="utf-8"))
     profiles = {}
     for model in routes.candidates:
@@ -52,7 +54,7 @@ class SelectionRequest:
 
     @classmethod
     def build(cls, routes: ModelRoutes, task: str, profiles: dict[str, str]) -> "SelectionRequest":
-        prompts = files("clm_swarm").joinpath("prompts")
+        prompts = files("metacognitron.swarm").joinpath("prompts")
         instructions = prompts.joinpath("worker-selection.md").read_text()
         template = prompts.joinpath("worker-suitability.md").read_text()
         questions = {f"model_{i}": model for i, model in enumerate(profiles)}

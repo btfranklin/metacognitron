@@ -1,5 +1,5 @@
-const STORAGE_KEY = 'clm.unknown-actions';
-const INSPECTED_KEY = 'clm.inspected-action-records';
+const STORAGE_KEY = 'metacognitron.unknown-actions';
+const INSPECTED_KEY = 'metacognitron.inspected-action-records';
 export type Resolution = 'completed' | 'not-applied';
 export interface MutationRecord {
   id: string;

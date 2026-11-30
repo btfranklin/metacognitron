@@ -24,7 +24,7 @@ from .models import Limits, ModelRequest
 from .provider import Provider, ProviderError
 from .store import RunStore
 
-TREATMENTS = ("append", "summary", "clm")
+TREATMENTS = ("append", "summary", "model-directed")
 ScoreFunction = Callable[["TaskObservation"], "ScoreResult | Any"]
 ProviderFactory = Callable[[], Provider]
 ToolsFactory = Callable[[Path], Any]
@@ -180,7 +180,7 @@ async def run_evaluation(
     thresholds: AcceptanceThresholds,
     evaluation_id: str | None = None,
 ) -> EvaluationReport:
-    """Run paired append, threshold-summary, and CLM trials.
+    """Run paired append, threshold-summary, and model-directed trials.
 
     Thresholds are validated before the first provider or tools factory call.
     Each task/trial/treatment pair gets a fresh workspace, provider, store, and ledger.
@@ -225,7 +225,7 @@ async def run_evaluation(
                 )
 
     summaries = _summarize_treatments(results, thresholds)
-    comparisons = _compare_clm_to_append(summaries, results, thresholds)
+    comparisons = _compare_to_append(summaries, results, thresholds)
     report_path = base / "report.json"
     report = EvaluationReport(
         evaluation_id=run_id,
@@ -263,7 +263,7 @@ async def _run_trial(
     ledger = ExpenseLedger(run_dir / "expenses.jsonl")
     provider = provider_factory()
     tools = tools_factory(workspace)
-    engine_type = Engine if treatment == "clm" else _AppendEngine
+    engine_type = Engine if treatment == "model-directed" else _AppendEngine
     engine = engine_type(
         run_id=f"{evaluation_id}:{task.task_id}:{trial}:{treatment}",
         agent_id=f"{task.task_id}:{treatment}",
@@ -277,9 +277,11 @@ async def _run_trial(
     )
     for constraint in task.protected_constraints:
         engine.steer(constraint)
-    if treatment != "clm":
+    if treatment != "model-directed":
         engine.add_instructions(
-            files("clm").joinpath("prompts/evaluation-append.md").read_text(encoding="utf-8")
+            files("metacognitron.core")
+            .joinpath("prompts/evaluation-append.md")
+            .read_text(encoding="utf-8")
         )
 
     start = time.monotonic()
@@ -385,7 +387,9 @@ class _ThresholdSummarizer:
     def __init__(self, threshold_tokens: int):
         self.threshold_tokens = threshold_tokens
         self.last_attempted_text: str | None = None
-        self.prompt = files("clm").joinpath("prompts/summarize.md").read_text(encoding="utf-8")
+        self.prompt = (
+            files("metacognitron.core").joinpath("prompts/summarize.md").read_text(encoding="utf-8")
+        )
 
     async def before_step(self, engine: Engine) -> None:
         source = engine.context.working
@@ -694,7 +698,7 @@ def _summarize_treatments(
     return summaries
 
 
-def _compare_clm_to_append(
+def _compare_to_append(
     summaries: dict[str, dict[str, Any]],
     results: Sequence[TrialResult],
     thresholds: AcceptanceThresholds,
@@ -706,7 +710,7 @@ def _compare_clm_to_append(
     append_runs = {
         (result.task_id, result.trial): result for result in results if result.treatment == "append"
     }
-    for treatment in ("summary", "clm"):
+    for treatment in ("summary", "model-directed"):
         candidate = summaries.get(treatment)
         if candidate is None:
             continue

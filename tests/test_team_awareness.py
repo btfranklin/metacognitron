@@ -6,11 +6,11 @@ from uuid import uuid4
 
 import pytest
 
-from clm import ModelReply, ToolCall, Usage
-from clm.provider import ToolRejectedError
-from clm_swarm.settings import Settings
-from clm_swarm.swarm import Swarm
-from clm_swarm.tools import CodingTools
+from metacognitron.core import ModelReply, ToolCall, Usage
+from metacognitron.core.provider import ToolRejectedError
+from metacognitron.swarm.settings import Settings
+from metacognitron.swarm.swarm import Swarm
+from metacognitron.swarm.tools import CodingTools
 
 
 def reply(calls=(), text=""):

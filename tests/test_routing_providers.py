@@ -4,9 +4,9 @@ from dataclasses import replace
 import httpx
 import pytest
 
-from clm.models import ModelRequest, ToolCall, Usage
-from clm.provider import ProviderError
-from clm.providers.chat import ChatCompletionsProvider
+from metacognitron.core.models import ModelRequest, ToolCall, Usage
+from metacognitron.core.provider import ProviderError
+from metacognitron.core.providers.chat import ChatCompletionsProvider
 
 
 async def test_gemini_replays_tool_thought_signature_with_tool_result():

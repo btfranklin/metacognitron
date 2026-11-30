@@ -7,11 +7,11 @@ from uuid import uuid4
 
 import pytest
 
-from clm import Engine, ModelReply, RunStore, ToolCall, Usage
-from clm.provider import ToolRejectedError
-from clm_swarm.settings import Settings
-from clm_swarm.swarm import Swarm
-from clm_swarm.tools import CodingTools
+from metacognitron.core import Engine, ModelReply, RunStore, ToolCall, Usage
+from metacognitron.core.provider import ToolRejectedError
+from metacognitron.swarm.settings import Settings
+from metacognitron.swarm.swarm import Swarm
+from metacognitron.swarm.tools import CodingTools
 
 
 class Provider:
@@ -193,7 +193,7 @@ async def test_shared_evidence_remains_readable_after_author_reuse(tmp_path):
 
 
 def test_existing_shared_notes_keep_unknown_source_run(tmp_path):
-    from clm_swarm.records import Records
+    from metacognitron.swarm.records import Records
 
     path = tmp_path / "swarm.sqlite"
     with sqlite3.connect(path) as database:

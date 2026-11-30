@@ -6,11 +6,11 @@ from tempfile import TemporaryDirectory
 
 import uvicorn
 
-from clm import Context, RunStore
-from clm_swarm.api import create_app
-from clm_swarm.settings import Settings
+from metacognitron.core import Context, RunStore
+from metacognitron.swarm.api import create_app
+from metacognitron.swarm.settings import Settings
 
-with TemporaryDirectory(prefix="clm-browser-") as directory:
+with TemporaryDirectory(prefix="metacognitron-browser-") as directory:
     root = Path(directory)
     settings = Settings(
         workspace=root / "workspace",

@@ -8,8 +8,8 @@ import signal
 from pathlib import Path
 from typing import Any, Callable
 
-from clm.provider import ToolRejectedError, ToolSet
-from clm.store import RunStore
+from metacognitron.core.provider import ToolRejectedError, ToolSet
+from metacognitron.core.store import RunStore
 
 MAX_FILE_BYTES = 2_000_000
 MAX_COMMAND_BYTES = 4_000_000
@@ -99,6 +99,7 @@ class TeamTools:
                 {"agent_id": STRING, "text": STRING},
             ),
         ]
+
     def event(self, kind: str, text: str, **payload: Any) -> None:
         self.swarm.emit(kind, self.agent_id, text, payload)
 
@@ -252,7 +253,9 @@ class CodingTools(TeamTools):
         relative = Path(name)
         if relative.is_absolute() or ".." in relative.parts or not name:
             raise ValueError("Use a relative path inside the workspace.")
-        if any(part in {".git", ".metacog", ".venv", "node_modules"} for part in relative.parts):
+        if any(
+            part in {".git", ".metacognitron", ".venv", "node_modules"} for part in relative.parts
+        ):
             raise ValueError("This directory is outside the task file boundary.")
         if any(
             (part == ".env" or part.startswith(".env.")) and part != ".env.example"
@@ -286,7 +289,7 @@ class CodingTools(TeamTools):
             dirs[:] = [
                 d
                 for d in dirs
-                if d not in {".git", ".metacog", ".venv", "node_modules"}
+                if d not in {".git", ".metacognitron", ".venv", "node_modules"}
                 and not (Path(directory) / d).is_symlink()
             ]
             for name in files:

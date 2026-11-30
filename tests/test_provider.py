@@ -1,8 +1,8 @@
 import httpx
 import pytest
 
-from clm import ModelRequest, ProviderError
-from clm.providers.openai import OpenAIProvider
+from metacognitron.core import ModelRequest, ProviderError
+from metacognitron.core.providers.openai import OpenAIProvider
 
 
 @pytest.mark.asyncio

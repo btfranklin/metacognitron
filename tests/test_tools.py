@@ -4,10 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from clm.provider import ToolRejectedError
-from clm_swarm.records import Records
-from clm_swarm.settings import Settings
-from clm_swarm.tools import CodingTools, run_command
+from metacognitron.core.provider import ToolRejectedError
+from metacognitron.swarm.records import Records
+from metacognitron.swarm.settings import Settings
+from metacognitron.swarm.tools import CodingTools, run_command
 
 
 def toolset(tmp_path: Path) -> CodingTools:
@@ -106,22 +106,22 @@ async def test_file_boundary_hides_secrets_and_rejects_symlinks(tmp_path):
     root = tools.swarm.settings.workspace
     (root / ".env").write_text("secret")
     (root / ".env.example").write_text("KEY=")
-    (root / ".metacog").mkdir()
-    (root / ".metacog" / "swarm.sqlite").touch()
+    (root / ".metacognitron").mkdir()
+    (root / ".metacognitron" / "swarm.sqlite").touch()
     (tmp_path / "outside").write_text("outside")
     (root / "link").symlink_to(tmp_path / "outside")
     result = await tools.execute("list_files", {"glob": ""}, "1")
     assert ".env.example" in result
     assert ".env\n" not in result
     assert "link" not in result
-    assert ".metacog" not in result
+    assert ".metacognitron" not in result
     for name in (
         ".env",
         "link",
         "../outside",
         str(tmp_path / "outside"),
         ".git/config",
-        ".metacog/swarm.sqlite",
+        ".metacognitron/swarm.sqlite",
     ):
         with pytest.raises(ToolRejectedError):
             await tools.execute("read_file", {"path": name, "start_line": 1, "line_count": 20}, "2")

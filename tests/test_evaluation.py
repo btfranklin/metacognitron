@@ -8,8 +8,8 @@ from typing import Any
 
 import pytest
 
-from clm.engine import RunLimitError
-from clm.evaluation import (
+from metacognitron.core.engine import RunLimitError
+from metacognitron.core.evaluation import (
     AcceptanceThresholds,
     EvaluationTask,
     ScoreResult,
@@ -17,8 +17,8 @@ from clm.evaluation import (
     _action_metrics,
     run_evaluation,
 )
-from clm.models import Limits, ModelReply, ModelRequest, ToolCall, Usage
-from clm.provider import ProviderError
+from metacognitron.core.models import Limits, ModelReply, ModelRequest, ToolCall, Usage
+from metacognitron.core.provider import ProviderError
 
 
 class ScriptedProvider:
@@ -194,7 +194,7 @@ async def test_paired_treatments_use_fresh_workspaces_and_count_summary_calls(
     )
 
     by_treatment = {result.treatment: result for result in report.trials}
-    assert set(by_treatment) == {"append", "summary", "clm"}
+    assert set(by_treatment) == {"append", "summary", "model-directed"}
     assert len(workspaces) == len(set(workspaces)) == 3
     assert len({path.parent for path in workspaces}) == 3
     assert all(result.success for result in report.trials)
@@ -202,11 +202,11 @@ async def test_paired_treatments_use_fresh_workspaces_and_count_summary_calls(
     assert by_treatment["summary"].summary_calls == 1
     assert by_treatment["summary"].calls == 4
     assert by_treatment["append"].calls == 3
-    assert by_treatment["clm"].calls == 3
+    assert by_treatment["model-directed"].calls == 3
     assert all(result.calls >= result.summary_calls for result in report.trials)
-    assert report.treatment_summaries["clm"]["eligible"]
-    assert report.comparisons["clm"]["eligible"]
-    assert report.comparisons["clm"]["relative_cost_change_vs_append"] is not None
+    assert report.treatment_summaries["model-directed"]["eligible"]
+    assert report.comparisons["model-directed"]["eligible"]
+    assert report.comparisons["model-directed"]["relative_cost_change_vs_append"] is not None
     assert Path(report.report_path).is_file()
     assert (
         json.loads(Path(report.report_path).read_text(encoding="utf-8"))["evaluation_id"]
@@ -265,9 +265,9 @@ async def test_unknown_cost_blocks_eligibility_and_cost_comparison(tmp_path: Pat
     assert all(result.unpriced_calls == 1 for result in report.trials)
     assert all(
         not report.treatment_summaries[treatment]["eligible"]
-        for treatment in ("append", "summary", "clm")
+        for treatment in ("append", "summary", "model-directed")
     )
-    comparison = report.comparisons["clm"]
+    comparison = report.comparisons["model-directed"]
     assert not comparison["comparison_available"]
     assert not comparison["eligible"]
     assert "append did not meet" in comparison["note"]
@@ -316,7 +316,7 @@ async def test_append_budget_failure_prevents_global_cost_conclusion(tmp_path: P
     def provider_factory() -> Any:
         nonlocal created
         created += 1
-        # Trial one runs summary, CLM, then append.
+        # Trial one runs summary, model-directed, then append.
         return BudgetBlockedProvider() if created == 3 else FinalProvider()
 
     report = await run_evaluation(
@@ -338,9 +338,9 @@ async def test_append_budget_failure_prevents_global_cost_conclusion(tmp_path: P
     )
 
     assert report.treatment_summaries["summary"]["eligible"]
-    assert report.treatment_summaries["clm"]["eligible"]
+    assert report.treatment_summaries["model-directed"]["eligible"]
     assert not report.treatment_summaries["append"]["eligible"]
-    comparison = report.comparisons["clm"]
+    comparison = report.comparisons["model-directed"]
     assert not comparison["comparison_available"]
     assert not comparison["eligible"]
     assert "append did not meet" in comparison["note"]

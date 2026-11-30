@@ -4,7 +4,7 @@ from uuid import uuid4
 
 import pytest
 
-from clm import Engine, ExpenseLedger, Limits, ModelReply, RunStore, ToolCall, Usage
+from metacognitron.core import Engine, ExpenseLedger, Limits, ModelReply, RunStore, ToolCall, Usage
 
 
 class Provider:

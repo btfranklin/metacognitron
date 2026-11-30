@@ -2,8 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from clm import ExpenseLedger, RunStore
-from clm.jsonl import LogCorruptionError
+from metacognitron.core import ExpenseLedger, RunStore
+from metacognitron.core.jsonl import LogCorruptionError
 
 
 @pytest.mark.parametrize("damage", [b'{"unfinished":', b'{"finished":true}', b"\xf0\x9f"])

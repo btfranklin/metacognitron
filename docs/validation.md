@@ -87,7 +87,7 @@ saved artifacts. CSV and Add note used centered layouts. Hidden buttons stayed h
 Saved-artifact buttons used a transparent background and left-aligned file references.
 The production page reported no browser errors.
 
-`pdm build` created a Python wheel and source archive. Both contain the CLM and swarm
+`pdm build` created a Python wheel and source archive. Both contain the agent core and swarm
 modules, prompt resources, and price table. Neither contains credentials, local task state,
 the coding workspace, or Node.js dependencies. The browser build is a separate checkout
 asset in `web/dist`; the Python wheel does not include it.
@@ -106,7 +106,7 @@ The function checks inclusive bounds and raises `ValueError` for reversed bounds
 Atlas published the exact test output in the `clamp-verification` shared entry.
 Direct user steering reached the active run before a later model request.
 
-The completed run is `cfd835ad-3b50-4fe6-bc77-ee7f41f865e2` in `.metacog/runs/`.
+The completed run is `cfd835ad-3b50-4fe6-bc77-ee7f41f865e2` in `.metacognitron/runs/`.
 Its complete test output is saved as:
 
 ```text
@@ -165,7 +165,7 @@ artifact:7383ef6cb57206e3120e403613692cc2739ed837431aa2e1a09c25cf44d08157
 artifact:b776a43b42c29ed761556e812b518faec25ebdec5e1ebd13179db79d0f69e077
 ```
 
-The local record `.metacog/live-team-check.json` contains the submitted task, before and after
+The local record `.metacognitron/live-team-check.json` contains the submitted task, before and after
 state, run IDs, acceptance checks, and per-run expenses. The live team check used 43 calls
 with an estimated cost of $1.1033224 and no unknown cost records. This is a usage-based
 estimate, not an invoice total. Message continuation, restart recovery, cancellation,
@@ -184,23 +184,23 @@ output reserve, and $0.20 estimated cost per run. No threshold changed after ins
 |---|---|---|---|---|
 | Append | 0 of 3 | 2 of 3 exact facts | 18 | $0.100683 |
 | Fixed summary | 3 of 3 | All exact facts | 33 | $0.115458 |
-| CLM | 3 of 3 | All exact facts | 27 | $0.10927517 |
+| Model-directed edits | 3 of 3 | All exact facts | 27 | $0.10927517 |
 
-Summary and CLM passed all source, final-answer, retrieval, and constraint checks.
+Fixed summary and model-directed edits passed all source, final-answer, retrieval, and constraint checks.
 Append stopped before completion at request estimates of 12,014, 12,008, and 12,003
 against the 12,000-token limit. These failures remain in the report. No tool action was
 duplicated. There were no retrieval failures, rejected edits, or unknown cost records.
 
 The total was 78 provider calls and an estimated $0.9762485. Costs use the configured
 price table and provider usage. They are not invoice totals. The three summary trials
-made nine summary calls. The three CLM trials used model-directed context edits.
+made nine summary calls. The three model-directed trials let the model edit its context.
 The append baseline failed the fixed acceptance thresholds. Thus neither treatment
 has an eligible paired cost comparison. No cost-saving conclusion is supported.
 
 The saved [plan](reviews/2026-10-17-benchmark-plan.json) and
 [report](reviews/2026-10-17-benchmark-report.json) are retained with these documents.
 Full local request, reply, artifact, and expense records remain under
-`.metacog/evaluations/benchmark-1b3511e96e61/`. This is one synthetic task with three trials,
+`.metacognitron/evaluations/benchmark-1b3511e96e61/`. This is one synthetic task with three trials,
 not a general coding evaluation. The run does not establish broad quality or latency gains.
 
 ## Limits of this evidence

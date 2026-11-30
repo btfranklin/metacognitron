@@ -71,7 +71,7 @@ class BenchmarkTools:
 
     def definitions(self) -> list[dict[str, Any]]:
         return json.loads(
-            files("clm").joinpath("prompts/benchmark-tools.md").read_text(encoding="utf-8")
+            files("metacognitron.core").joinpath("prompts/benchmark-tools.md").read_text(encoding="utf-8")
         )
 
     async def execute(self, name: str, arguments: dict[str, Any], call_id: str) -> str:
@@ -198,7 +198,7 @@ async def run_benchmark(
     """Run nine isolated treatments with fixed thresholds and no retries."""
     task = EvaluationTask(
         task_id="synthetic-routing",
-        task=files("clm").joinpath("prompts/benchmark-task.md").read_text(encoding="utf-8"),
+        task=files("metacognitron.core").joinpath("prompts/benchmark-task.md").read_text(encoding="utf-8"),
         expected_facts=tuple(str(route["sku"]) for route in ROUTES.values()),
     )
     run_id = f"benchmark-{uuid4().hex[:12]}"

@@ -26,7 +26,7 @@ from metacognitron import Engine, ExpenseLedger, Limits, OpenAIProvider, RunStor
 
 
 async def main():
-    state = Path(".metacog")
+    state = Path(".metacognitron")
     run_id = uuid4().hex
     provider = OpenAIProvider(api_key=os.environ["OPENAI_API_KEY"])
     try:

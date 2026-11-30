@@ -1,4 +1,4 @@
-"""Schedule CLM agents and publish their actual state."""
+"""Schedule agents and publish their actual state."""
 
 import asyncio
 import json
@@ -12,9 +12,9 @@ from importlib.resources import files
 from typing import Any
 from uuid import uuid4
 
-from clm import Engine, ExpenseLedger, Limits, ModelRequest, RunStore, Usage
-from clm.engine import RunLimitError
-from clm.provider import ToolSet
+from metacognitron.core import Engine, ExpenseLedger, Limits, ModelRequest, RunStore, Usage
+from metacognitron.core.engine import RunLimitError
+from metacognitron.core.provider import ToolSet
 
 from .records import Records
 from .routing import WORKER_CONTEXT, ModelRoutes
@@ -352,7 +352,7 @@ class Swarm:
             raise ValueError("The previous selection outcome is unknown. Inspect the expense log.")
 
         budget = BudgetedProvider(self, routes, engine.agent_id, engine.run_id)
-        prompts = files("clm_swarm").joinpath("prompts")
+        prompts = files("metacognitron.swarm").joinpath("prompts")
         preview = replace(
             engine._model_request(),
             input=[
@@ -559,7 +559,7 @@ class Swarm:
         }
         engine = Engine.resume(**kwargs) if resume else Engine(**kwargs)
         if not resume:
-            prompts = files("clm_swarm").joinpath("prompts")
+            prompts = files("metacognitron.swarm").joinpath("prompts")
             identity = f"Agent name: {agent['name']}. Role: {agent['role']}."
             if self.tools_for_agent is None:
                 engine.add_instructions(prompts.joinpath("coding-agent.md").read_text())
@@ -610,10 +610,10 @@ class Swarm:
         engine = self._engine(agent)
         if parent:
             engine.add_instructions(
-                files("clm_swarm").joinpath("prompts/delegated-agent.md").read_text()
+                files("metacognitron.swarm").joinpath("prompts/delegated-agent.md").read_text()
             )
             engine.context.working = (
-                files("clm_swarm")
+                files("metacognitron.swarm")
                 .joinpath("prompts/assigned-task.md")
                 .read_text()
                 .format(parent=parent, task=text)
@@ -669,7 +669,7 @@ class Swarm:
             return
         if engine.stop_reason:
             return
-        engine.context.working += "\n\n" + files("clm_swarm").joinpath(
+        engine.context.working += "\n\n" + files("metacognitron.swarm").joinpath(
             "prompts/task-continuation.md"
         ).read_text().format(result=engine.result or "")
         engine.context.revision += 1
@@ -765,7 +765,7 @@ class Swarm:
                 for text in agent.pop("pending_user_messages", []):
                     engine.steer(text)
                 for observation in agent["observations"]:
-                    engine.context.working += "\n\n" + files("clm_swarm").joinpath(
+                    engine.context.working += "\n\n" + files("metacognitron.swarm").joinpath(
                         "prompts/peer-observation.md"
                     ).read_text().format(observation=json.dumps(observation))
                     engine.context.revision += 1
@@ -915,7 +915,7 @@ class Swarm:
             context = engine.context
             store = engine.store
         elif agent["run_id"]:
-            from clm import Context
+            from metacognitron.core import Context
 
             store = RunStore(self.settings.state_dir / "runs" / agent["run_id"])
             context = Context.restore(store.load_checkpoint()["context"])

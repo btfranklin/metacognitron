@@ -5,10 +5,10 @@ from decimal import Decimal
 import httpx
 import pytest
 
-from clm import ExpenseLedger, ModelReply, RunStore, Usage
-from clm_swarm.api import create_app
-from clm_swarm.routing import ModelRoutes
-from clm_swarm.settings import Settings
+from metacognitron.core import ExpenseLedger, ModelReply, RunStore, Usage
+from metacognitron.swarm.api import create_app
+from metacognitron.swarm.routing import ModelRoutes
+from metacognitron.swarm.settings import Settings
 
 
 @pytest.mark.parametrize(
@@ -111,6 +111,6 @@ def test_settings_read_keys_from_multiple_files_in_order(tmp_path, monkeypatch):
     second = tmp_path / "router.env"
     first.write_text("OPENAI_API_KEY=first\n")
     second.write_text("OPENAI_API_KEY=second\nOPENROUTER_API_KEY=routed\n")
-    monkeypatch.setenv("CLM_ENV_FILE", os.pathsep.join((first.name, second.name)))
+    monkeypatch.setenv("METACOGNITRON_ENV_FILE", os.pathsep.join((first.name, second.name)))
     settings = Settings.load(tmp_path)
     assert (settings.api_key, settings.openrouter_key) == ("first", "routed")

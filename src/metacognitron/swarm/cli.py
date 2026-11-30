@@ -6,7 +6,7 @@ from .settings import Settings
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run the local CLM coding swarm.")
+    parser = argparse.ArgumentParser(description="Run the local Metacognitron workbench.")
     parser.add_argument("command", choices=["serve"], nargs="?", default="serve")
     parser.add_argument("--port", type=int, default=8765)
     args = parser.parse_args()

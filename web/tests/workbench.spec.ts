@@ -103,7 +103,7 @@ test('a dropped response is retained across reload and permits a distinct reques
   await expect(page.getByRole('dialog')).toContainText('completed');
   await expect(page.locator('[data-resolve]')).toHaveCount(0);
   expect(submitted).toBe(2);
-  const records = await page.evaluate(() => JSON.parse(localStorage.getItem('clm.unknown-actions')!));
+  const records = await page.evaluate(() => JSON.parse(localStorage.getItem('metacognitron.unknown-actions')!));
   expect(records).toMatchObject([{ path: '/api/agents', body: '{"name":"Cora","role":"Reviewer"}', status: 'completed' }]);
 });
 
@@ -138,7 +138,7 @@ test('reduced motion stops rotation and preserves the explicit rotation control'
 for (const saved of ['["create-agent"]', '{"interrupted":']) {
   test(`incomplete saved records remain visible until inspection: ${saved}`, async ({ page, server }) => {
     await page.goto(server);
-    await page.evaluate((raw) => localStorage.setItem('clm.unknown-actions', raw), saved);
+    await page.evaluate((raw) => localStorage.setItem('metacognitron.unknown-actions', raw), saved);
     await page.reload();
     await page.getByRole('button', { name: 'Action outcomes' }).click();
     const dialog = page.getByRole('dialog');

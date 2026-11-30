@@ -3,7 +3,7 @@
 Run the routing evaluation from the repository root.
 
 ```sh
-pdm run python -m clm_swarm.routing_eval
+pdm run python -m metacognitron.swarm.routing_eval
 ```
 
 This command uses paid APIs. It loads the same credentials and routing settings as
@@ -21,7 +21,7 @@ The report starts with the task prompts, fixture hashes, and limits. It is
 updated after every trial. It includes the requested model, the actual model
 reported by the provider, worker expenses, elapsed time, and
 failed checks. Use `--output` to set the report path. By default, the command
-writes the report and the trial directories under `.metacog/routing-evals`.
+writes the report and the trial directories under `.metacognitron/routing-evals`.
 
 Private checks run after the agent stops. They check the requested fixes,
 exact codes, order, and preserved files. The checks execute the generated

@@ -24,7 +24,7 @@ class Context:
         return "\n\n".join(parts)
 
     def messages(self) -> list[dict[str, str]]:
-        template = files("clm").joinpath("prompts/working-context.md").read_text()
+        template = files("metacognitron.core").joinpath("prompts/working-context.md").read_text()
         return [
             {"role": "user", "content": self.protected_text},
             {

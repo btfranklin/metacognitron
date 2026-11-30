@@ -5,7 +5,7 @@ This review retains its original findings and evidence.
 
 Review date: 2026-10-17, America/Phoenix.
 
-Scope: design clarity and maintenance experience in the current CLM library,
+Scope: design clarity and maintenance experience in the agent core,
 swarm service, browser code, tests, commands, and documents. This review followed
 the separate deep codebase review. It used a small council for clarity and naming,
 language conventions, and developer experience. The lead checked the observations
@@ -19,7 +19,7 @@ Before detailed elegance checks, the lead recorded this impression:
 > The package boundaries are clear, but state ownership is less clear inside the
 > engine, scheduler, and browser entry point.
 
-The reviewer orientations also found a clear map of three owners: CLM, swarm,
+The reviewer orientations also found a clear map of three owners: the agent core, swarm,
 and web. The small context, provider, artifact, and expense APIs appeared direct.
 The README gave a short path from setup to a real task. Large engine and swarm
 modules called for closer reading, but file size alone did not justify a split.
@@ -38,13 +38,13 @@ as an independent first encounter with the repository.
 ### The main idea is visible in small domain objects
 
 `Context` has four fields and direct operations for protected instructions,
-editable text, request messages, and snapshots (`src/clm/context.py:8–55`). A reader
+editable text, request messages, and snapshots (`src/metacognitron/core/context.py:8–55`). A reader
 can see the product's central rule without tracing a framework. The constraint
 list is copied in a snapshot, which makes ownership visible.
 
-The provider-neutral records in `src/clm/models.py:10–74` use frozen dataclasses.
+The provider-neutral records in `src/metacognitron/core/models.py:10–74` use frozen dataclasses.
 They give requests, replies, usage, tools, and limits ordinary names and explicit
-fields. The small `Provider` protocol in `src/clm/provider.py:20–21` gives test
+fields. The small `Provider` protocol in `src/metacognitron/core/provider.py:20–21` gives test
 providers and the HTTP adapter the same clear boundary.
 
 This is a good use of Python. It uses ordinary data and a small protocol to state
@@ -54,11 +54,11 @@ them with a configurable object hierarchy.
 ### The core accepts team facts without owning the team
 
 `Swarm._engine` supplies `request_observations` and `completion_guard` callbacks
-(`src/clm_swarm/swarm.py:282–308`). `Engine._input` uses observations without
-importing swarm code (`src/clm/engine.py:163–211`).
+(`src/metacognitron/swarm/swarm.py:282–308`). `Engine._input` uses observations without
+importing swarm code (`src/metacognitron/core/engine.py:163–211`).
 
 These callbacks have specific jobs. A maintainer can change team snapshots or
-completion policy in the swarm while keeping the CLM request loop. The boundary
+completion policy in the swarm while keeping the agent request loop. The boundary
 is small enough to understand at its call site. A generic event bus or scheduler
 interface would add concepts without an established need.
 
@@ -80,7 +80,7 @@ There is no useful reason to rename them.
 
 `assign_task` and `delegate_task` also deserve protection. One reuses an existing
 peer; the other creates a worker and then uses the assignment path
-(`src/clm_swarm/tools.py:86–96`, `270–281`). A single method with a creation flag
+(`src/metacognitron/swarm/tools.py:86–96`, `270–281`). A single method with a creation flag
 would make that resource effect less visible.
 
 ### The visual effect has a real lifecycle owner
@@ -130,7 +130,7 @@ live acceptance or cost improvement.
 ### Message authority is hidden in an optional argument
 
 `Swarm.message` has two paths selected by whether `sender` is present
-(`src/clm_swarm/swarm.py:406–434`). The HTTP route omits it; a coding tool supplies
+(`src/metacognitron/swarm/swarm.py:406–434`). The HTTP route omits it; a coding tool supplies
 it. The first path changes protected instructions and propagates them to current
 workers. The second path adds an editable peer observation.
 
@@ -229,7 +229,7 @@ documentation checker is not needed.
 
 | Review area | Assessment |
 |---|---|
-| Intended structure | Clear CLM, swarm, and web owners; the code largely supports the documented map |
+| Intended structure | Clear owners for the agent core, swarm, and web; the code largely supports the documented map |
 | Cognitive clarity | Strong small core records; message authority and browser interaction state need more local explanation |
 | Python conventions | Dataclasses, protocols, explicit exceptions, and asynchronous methods fit the problem |
 | TypeScript conventions | Strict checking, finite status types, and direct resource ownership help; dense DOM code and wider lookup types reduce the benefit |

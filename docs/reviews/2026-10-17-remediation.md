@@ -41,7 +41,7 @@ saved. This is different from starting a new action from a superseded response.
 - Perfect Doc 0.1.0 is installed on this host. `perfect-doc.toml` defines the Markdown
   and local-link contract. `pdm run docs` runs offline and is part of `pdm run check`.
 - A fixed synthetic comparison now has a runnable command, plan, independent scorer,
-  and isolated append, summary, and CLM trials. See [evaluation use](../evaluation.md)
+  and isolated append, summary, and model-directed trials. See [evaluation use](../evaluation.md)
   and [validation evidence](../validation.md) for its scope and measured results.
 
 ## Elegance guidance
@@ -53,7 +53,7 @@ saved. This is different from starting a new action from a superseded response.
 | Make affected browser code easier to read | Dialog templates and handlers use readable blocks. The interface remains plain TypeScript and DOM code. |
 | Use the existing status union | CSS and Three.js color tables use `Record<AgentStatus, ...>`. Each table keeps its own value type. |
 | Make validation repeatable | The documented aggregate checks include Perfect Doc and retained browser tests. |
-| Preserve useful design | CLM remains independent of swarm and web. Small records, the provider protocol, direct assignment checks, the tool dispatcher, content-addressed evidence, and scene resource ownership remain. |
+| Preserve useful design | The agent core remains independent of swarm and web. Small records, the provider protocol, direct assignment checks, the tool dispatcher, content-addressed evidence, and scene resource ownership remain. |
 
 The repository is a local, unpublished implementation. The removed Python `message`
 method had repository callers only in the inspected source. The HTTP message route and
@@ -66,7 +66,7 @@ model tool name remain the same. Model artifact imports now require an explicit 
 The dependency lock check and Python package build also passed.
 
 The live comparison completed nine runs with 78 calls and $0.9762485 estimated cost.
-Summary and CLM each passed three of three runs. Append stopped at the fixed context
+Fixed summary and model-directed edits each passed three of three runs. Append stopped at the fixed context
 limit in all three runs, so no paired cost conclusion is eligible. The
 [benchmark report](2026-10-17-benchmark-report.json) preserves each result.
 Full command results and evidence limits are in [validation evidence](../validation.md). No deployment, publication, or commit was made.

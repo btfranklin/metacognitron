@@ -3,7 +3,7 @@ from __future__ import annotations
 from decimal import Decimal
 from pathlib import Path
 
-from clm import ExpenseLedger, ModelReply, Usage
+from metacognitron.core import ExpenseLedger, ModelReply, Usage
 
 
 def model_reply(
@@ -93,7 +93,7 @@ def test_unknown_provider_attempt_is_durable_and_blocks_complete_total(tmp_path:
 
 
 def test_recovery_records_all_unresolved_requests_once(tmp_path: Path) -> None:
-    from clm import RunStore
+    from metacognitron.core import RunStore
 
     ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
     store = RunStore(tmp_path / "run")
@@ -110,7 +110,7 @@ def test_recovery_records_all_unresolved_requests_once(tmp_path: Path) -> None:
 
 
 def test_recovery_keeps_preflight_rejections_out_of_expenses(tmp_path: Path) -> None:
-    from clm import RunStore
+    from metacognitron.core import RunStore
 
     ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
     store = RunStore(tmp_path / "run")
@@ -122,7 +122,7 @@ def test_recovery_keeps_preflight_rejections_out_of_expenses(tmp_path: Path) -> 
 
 
 def test_recovery_can_restore_usage_from_a_complete_response_event(tmp_path: Path) -> None:
-    from clm import RunStore
+    from metacognitron.core import RunStore
 
     ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
     store = RunStore(tmp_path / "run")

@@ -15,7 +15,7 @@ npm --prefix web run build
 cp .env.example .env
 ```
 
-Set provider keys in the environment or in `.env`. You can also set `CLM_ENV_FILE`
+Set provider keys in the environment or in `.env`. You can also set `METACOGNITRON_ENV_FILE`
 to an existing credential file. To read more than one file, separate paths with the OS
 path separator (`:` on macOS and Linux). The first file that contains a key supplies its
 value. The service reads the keys without copying them into run state.
@@ -40,7 +40,7 @@ Shell commands run with the local user's permissions. They do not run in an OS s
 
 ## Model selection
 
-Set `CLM_MODEL` to the worker model for the service. By default, each run uses that model
+Set `METACOGNITRON_MODEL` to the worker model for the service. By default, each run uses that model
 for every turn.
 OpenAI and Google workers use their direct keys when present. Use `GEMINI_API_KEY`
 or `GOOGLE_API_KEY` for Google. An absent direct key selects the same model through
@@ -48,12 +48,12 @@ OpenRouter. A failed direct call stops the run.
 
 | Policy | Behavior |
 |---|---|
-| `fixed` | Use `CLM_MODEL` on each turn. |
+| `fixed` | Use `METACOGNITRON_MODEL` on each turn. |
 | `auto-code` | Let OpenRouter select and serve the worker from its coding pool. |
 
 Auto Code uses the highest input and output price limits from the configured candidate
 pool and rejects per-request fees. To restrict Auto Code to specific model IDs, set
-`CLM_AUTO_CODE_MODELS`. OpenRouter can reject a restricted pool when it has no eligible
+`METACOGNITRON_AUTO_CODE_MODELS`. OpenRouter can reject a restricted pool when it has no eligible
 coding model. The expense log identifies worker calls, routes, and
 served models. See the [routing comparison](routing-evaluation.md).
 
@@ -61,10 +61,10 @@ served models. See the [routing comparison](routing-evaluation.md).
 
 The harness selects a fixed model when an agent creates a worker. By default,
 it considers the current-generation models in the packaged YAML model catalog.
-Set `CLM_CANDIDATES` to select a subset. OpenAI and Gemini models use direct
+Set `METACOGNITRON_CANDIDATES` to select a subset. OpenAI and Gemini models use direct
 keys when available. The other catalog models use OpenRouter.
-Set `CLM_MODEL_CATALOG` to supply a replacement catalog with the same structure.
-`CLM_GOOGLE_SELECTOR_MODEL` sets the priced Gemini model for Google-only selection.
+Set `METACOGNITRON_MODEL_CATALOG` to supply a replacement catalog with the same structure.
+`METACOGNITRON_GOOGLE_SELECTOR_MODEL` sets the priced Gemini model for Google-only selection.
 
 The harness calls a selector when two or more models qualify. It sends the assignment
 and the eligible profiles to OpenAI Decisions, OpenRouter Jev, or Gemini, in that order
@@ -76,10 +76,10 @@ model for later tasks. The agent inspector shows the model.
 
 | Location | Responsibility |
 |---|---|
-| `src/clm` | Request reconstruction, context edits, validation, saved outputs, checkpoints, and expenses |
-| `src/clm/providers/openai.py` | Stateless OpenAI Responses API requests |
-| `src/clm/evaluation.py` | Paired append, fixed-summary, and CLM trials with explicit scoring thresholds |
-| `src/clm_swarm` | Coding tools, task scheduling, agent exchanges, shared context, and local HTTP API |
+| `src/metacognitron/core` | Request reconstruction, context edits, validation, saved outputs, checkpoints, and expenses |
+| `src/metacognitron/core/providers/openai.py` | Stateless OpenAI Responses API requests |
+| `src/metacognitron/core/evaluation.py` | Paired append, fixed-summary, and model-directed trials with explicit scoring thresholds |
+| `src/metacognitron/swarm` | Coding tools, task scheduling, agent exchanges, shared context, and local HTTP API |
 | `web` | Polygonal agent forms, inner lights, plasma selection, interaction links, and user controls |
 | `tests` | Provider-independent checks, mocked HTTP calls, tools, scheduling, and evaluation tests |
 
@@ -90,7 +90,7 @@ server conversation to restore discarded history.
 
 ## State and expenses
 
-The service saves local state in `.metacog/`:
+The service saves local state in `.metacognitron/`:
 
 ```text
 swarm.sqlite                    agents, shared context, UI events, and workspace settings
@@ -104,7 +104,7 @@ Expense totals use direct-provider token estimates and charges from OpenRouter r
 The log includes cached input and cache writes. Unknown usage or prices remain unknown.
 An unknown provider outcome stops further spending until the records can be checked.
 Use the **Costs** panel or `/api/expenses.csv` to inspect or export records.
-See [the rate table](../src/clm/rates.json) and [OpenAI pricing](https://developers.openai.com/api/docs/pricing).
+See [the rate table](../src/metacognitron/core/rates.json) and [OpenAI pricing](https://developers.openai.com/api/docs/pricing).
 
 The defaults are eight agents, 24,000 tokens per request including output reserve,
 4,096 output tokens, 80 calls per task, $2 per task, and $10 across the saved swarm state.
@@ -126,7 +126,7 @@ The web check includes retained Chromium tests. It starts an isolated local serv
 with a fake provider and temporary state. It does not use saved swarm data or API keys.
 Use `npm --prefix web run test` to run these browser tests alone.
 
-The Python suite runs without API credentials. It tests the CLM core with fake providers,
+The Python suite runs without API credentials. It tests the agent core with fake providers,
 the OpenAI adapter with mocked HTTP, and the swarm through its actual tools and API.
 A live team check used Atlas, Sage, and Relay to create a duration utility, check its input
 rules, and review the finished code. All 18 workspace tests passed. The agents found peers,

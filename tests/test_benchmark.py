@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from clm.benchmark import (
+from metacognitron.core.benchmark import (
     FACT_OFFSET,
     LIMITS,
     ROUTES,
@@ -17,8 +17,8 @@ from clm.benchmark import (
     read_routing_table,
     score_benchmark,
 )
-from clm.evaluation import EvaluationTask, TaskObservation
-from clm.provider import ToolRejectedError
+from metacognitron.core.evaluation import EvaluationTask, TaskObservation
+from metacognitron.core.provider import ToolRejectedError
 
 
 def test_fixture_requires_saved_result_retrieval() -> None:
@@ -107,7 +107,7 @@ def observation(workspace: Path, *, omit_retrieval: bool = False) -> TaskObserva
         evaluation_id="test",
         task=EvaluationTask("routes", "Make the routes."),
         trial=1,
-        treatment="clm",
+        treatment="model-directed",
         result=" ".join(str(r["sku"]) for r in ROUTES.values()),
         working_context="",
         protected_text="",
@@ -144,8 +144,8 @@ def test_thresholds_and_total_budget_are_predeclared() -> None:
 async def test_fixture_and_scorer_work_with_real_engine_records(tmp_path: Path) -> None:
     from hashlib import sha256
 
-    from clm.evaluation import run_evaluation
-    from clm.models import Limits, ModelReply, ModelRequest, ToolCall, Usage
+    from metacognitron.core.evaluation import run_evaluation
+    from metacognitron.core.models import Limits, ModelReply, ModelRequest, ToolCall, Usage
 
     class Provider:
         def __init__(self) -> None:
@@ -205,10 +205,10 @@ async def test_fixture_and_scorer_work_with_real_engine_records(tmp_path: Path) 
 
 
 async def test_provider_error_prevents_all_later_spending() -> None:
-    from clm.benchmark import _stop_after_provider_error
-    from clm.engine import RunLimitError
-    from clm.models import ModelReply, ModelRequest
-    from clm.provider import ProviderError
+    from metacognitron.core.benchmark import _stop_after_provider_error
+    from metacognitron.core.engine import RunLimitError
+    from metacognitron.core.models import ModelReply, ModelRequest
+    from metacognitron.core.provider import ProviderError
 
     created = 0
     closed = 0

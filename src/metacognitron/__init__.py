@@ -1,6 +1,6 @@
 """Public interface for an agent with editable working context."""
 
-from clm import (
+from .core import (
     Context,
     Engine,
     ExpenseLedger,
@@ -15,10 +15,10 @@ from clm import (
     ToolRejectedError,
     Usage,
 )
-from clm.engine import RunStoppedError
-from clm.provider import ToolSet
-from clm.providers.chat import ChatCompletionsProvider
-from clm.providers.openai import OpenAIProvider
+from .core.engine import RunStoppedError
+from .core.provider import ToolSet
+from .core.providers.chat import ChatCompletionsProvider
+from .core.providers.openai import OpenAIProvider
 
 __all__ = [
     "ChatCompletionsProvider",

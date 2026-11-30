@@ -15,7 +15,7 @@ from statistics import median
 from tempfile import mkdtemp
 from typing import Any
 
-from clm import ExpenseLedger, RunStore
+from metacognitron.core import ExpenseLedger, RunStore
 
 from .api import create_app
 from .settings import Settings
@@ -38,7 +38,11 @@ class Case:
     checks: dict[str, str]
 
     def task(self) -> str:
-        return files("clm_swarm").joinpath(f"prompts/routing-eval-{self.name}.md").read_text()
+        return (
+            files("metacognitron.swarm")
+            .joinpath(f"prompts/routing-eval-{self.name}.md")
+            .read_text()
+        )
 
 
 CASES = (
@@ -267,8 +271,7 @@ async def _trial(
                 },
             }
             for event in events
-            if event["kind"]
-            in {"model_request", "model_reply", "model_request_rejected"}
+            if event["kind"] in {"model_request", "model_reply", "model_request_rejected"}
         ],
     }
 
@@ -326,7 +329,7 @@ async def run(output: Path | None, policies: list[str], repeats: int) -> Path:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Compare CLM routing policies with paid calls.")
+    parser = argparse.ArgumentParser(description="Compare routing policies with paid calls.")
     parser.add_argument("--policies", choices=POLICIES, nargs="+", default=list(POLICIES))
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--output", type=Path)

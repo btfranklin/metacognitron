@@ -5,9 +5,9 @@ import json
 
 import tiktoken
 
-from clm.benchmark import LIMITS, TRIALS, run_benchmark
-from clm.providers.openai import OpenAIProvider
-from clm_swarm.settings import Settings
+from metacognitron.core.benchmark import LIMITS, TRIALS, run_benchmark
+from metacognitron.core.providers.openai import OpenAIProvider
+from metacognitron.swarm.settings import Settings
 
 
 async def main() -> None:

@@ -31,7 +31,7 @@ workbench = [
 ]
 
 [project.scripts]
-clm-swarm = "clm_swarm.cli:main"
+metacognitron = "metacognitron.swarm.cli:main"
 
 [dependency-groups]
 dev = ["pytest>=9.1.1", "pytest-asyncio>=1.4.0", "ruff>=0.16.10", "mypy>=2.4.0"]
@@ -45,10 +45,10 @@ distribution = true
 
 [tool.pdm.build]
 package-dir = "src"
-includes = ["src/metacognitron", "src/clm", "src/clm_swarm"]
+includes = ["src/metacognitron"]
 
 [tool.pdm.scripts]
-serve = "clm-swarm serve"
+serve = "metacognitron serve"
 evaluate = "python scripts/evaluate.py"
 lint = "ruff check src tests"
 typecheck = "mypy src"

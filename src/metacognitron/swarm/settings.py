@@ -57,7 +57,7 @@ class Settings:
         root = (root or Path.cwd()).resolve()
         config = {**dotenv_values(root / ".env"), **os.environ}
         credentials: dict[str, str | None] = {}
-        source = config.get("CLM_ENV_FILE")
+        source = config.get("METACOGNITRON_ENV_FILE")
         if source:
             for name in source.split(os.pathsep):
                 path = (root / Path(name).expanduser()).resolve()
@@ -76,36 +76,40 @@ class Settings:
             )
 
         settings = cls(
-            workspace=(root / value("CLM_WORKSPACE", "workspace")).resolve(),
-            state_dir=(root / value("CLM_STATE_DIR", ".metacog")).resolve(),
-            model=value("CLM_MODEL", "gpt-6.2-sol"),
+            workspace=(root / value("METACOGNITRON_WORKSPACE", "workspace")).resolve(),
+            state_dir=(root / value("METACOGNITRON_STATE_DIR", ".metacognitron")).resolve(),
+            model=value("METACOGNITRON_MODEL", "gpt-6.2-sol"),
             api_key=credential("OPENAI_API_KEY"),
             google_key=credential("GEMINI_API_KEY", "GOOGLE_API_KEY"),
             openrouter_key=credential("OPENROUTER_API_KEY"),
-            model_catalog=(root / value("CLM_MODEL_CATALOG", "")).resolve()
-            if config.get("CLM_MODEL_CATALOG")
+            model_catalog=(root / value("METACOGNITRON_MODEL_CATALOG", "")).resolve()
+            if config.get("METACOGNITRON_MODEL_CATALOG")
             else None,
-            google_selector_model=value("CLM_GOOGLE_SELECTOR_MODEL", "gemini-4-hydrogen"),
+            google_selector_model=value("METACOGNITRON_GOOGLE_SELECTOR_MODEL", "gemini-4-hydrogen"),
             auto_code_models=tuple(
-                m.strip() for m in value("CLM_AUTO_CODE_MODELS", "").split(",") if m.strip()
+                m.strip()
+                for m in value("METACOGNITRON_AUTO_CODE_MODELS", "").split(",")
+                if m.strip()
             ),
-            routing_policy=value("CLM_ROUTING_POLICY", "fixed"),
+            routing_policy=value("METACOGNITRON_ROUTING_POLICY", "fixed"),
             candidates=tuple(
                 dict.fromkeys(
                     model.strip()
-                    for model in value("CLM_CANDIDATES", ",".join(DEFAULT_WORKER_MODELS)).split(",")
+                    for model in value(
+                        "METACOGNITRON_CANDIDATES", ",".join(DEFAULT_WORKER_MODELS)
+                    ).split(",")
                     if model.strip()
                 )
             ),
             organization=credentials.get("OPENAI_ORG_ID") or config.get("OPENAI_ORG_ID"),
             base_url=value("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
-            context_tokens=int(value("CLM_CONTEXT_TOKENS", "24000")),
-            output_tokens=int(value("CLM_OUTPUT_TOKENS", "4096")),
-            agent_budget=Decimal(value("CLM_AGENT_BUDGET_USD", "2")),
-            swarm_budget=Decimal(value("CLM_SWARM_BUDGET_USD", "10")),
-            max_agents=int(value("CLM_MAX_AGENTS", "8")),
-            max_calls=int(value("CLM_MAX_CALLS", "80")),
-            allow_shell=value("CLM_ALLOW_SHELL", "false").lower() == "true",
+            context_tokens=int(value("METACOGNITRON_CONTEXT_TOKENS", "24000")),
+            output_tokens=int(value("METACOGNITRON_OUTPUT_TOKENS", "4096")),
+            agent_budget=Decimal(value("METACOGNITRON_AGENT_BUDGET_USD", "2")),
+            swarm_budget=Decimal(value("METACOGNITRON_SWARM_BUDGET_USD", "10")),
+            max_agents=int(value("METACOGNITRON_MAX_AGENTS", "8")),
+            max_calls=int(value("METACOGNITRON_MAX_CALLS", "80")),
+            allow_shell=value("METACOGNITRON_ALLOW_SHELL", "false").lower() == "true",
             web_dist=root / "web" / "dist",
         )
         if settings.context_tokens < 2048 or not 256 <= settings.output_tokens:

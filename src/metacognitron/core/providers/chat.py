@@ -7,8 +7,8 @@ from uuid import uuid4
 
 import httpx
 
-from clm.models import ModelReply, ModelRequest, ToolCall, Usage
-from clm.provider import ProviderError
+from metacognitron.core.models import ModelReply, ModelRequest, ToolCall, Usage
+from metacognitron.core.provider import ProviderError
 
 _URLS = {
     "google": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",

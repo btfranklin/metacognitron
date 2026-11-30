@@ -6,8 +6,8 @@ from uuid import uuid4
 
 import httpx
 
-from clm import ModelReply, ModelRequest, ToolCall, Usage
-from clm.provider import ProviderError
+from metacognitron.core import ModelReply, ModelRequest, ToolCall, Usage
+from metacognitron.core.provider import ProviderError
 
 
 class OpenAIProvider:
