@@ -274,7 +274,10 @@ class CodingTools(TeamTools):
     def _read(self, path: Path) -> str:
         if path.stat().st_size > MAX_FILE_BYTES:
             raise ValueError("The file is too large. Use search_files to select relevant lines.")
-        return path.read_text()
+        try:
+            return path.read_text()
+        except IsADirectoryError as exc:
+            raise ValueError("Use a file path instead of a directory path.") from exc
 
     def _files(self, glob: str) -> list[str]:
         root = self.swarm.settings.workspace

@@ -87,6 +87,20 @@ async def test_patch_add_update_delete_and_search(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_read_file_rejects_directory_and_reads_regular_file(tmp_path):
+    tools = toolset(tmp_path)
+    (tools.swarm.settings.workspace / "module.py").write_text("first\nsecond\n")
+
+    with pytest.raises(ToolRejectedError, match="Use a file path"):
+        await tools.execute("read_file", {"path": ".", "start_line": 1, "line_count": 1}, "1")
+
+    result = await tools.execute(
+        "read_file", {"path": "module.py", "start_line": 2, "line_count": 1}, "2"
+    )
+    assert result == "2 total lines\n2: second"
+
+
+@pytest.mark.asyncio
 async def test_file_boundary_hides_secrets_and_rejects_symlinks(tmp_path):
     tools = toolset(tmp_path)
     root = tools.swarm.settings.workspace
