@@ -133,6 +133,30 @@ async def test_restart_restores_completed_state_without_replaying(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("origin", "expected_status"),
+    [
+        pytest.param("http://localhost:invalid", 403, id="invalid-port"),
+        pytest.param("http://[::1", 403, id="malformed-origin"),
+        pytest.param("http://localhost:8000", 201, id="same-port"),
+        pytest.param("http://localhost:5173", 201, id="development-port"),
+    ],
+)
+async def test_api_checks_control_request_origin(tmp_path, origin, expected_status):
+    app = create_app(settings(tmp_path), ScriptProvider())
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://testserver:8000",
+        ) as client:
+            response = await client.post(
+                "/api/agents", json={"name": "A"}, headers={"origin": origin}
+            )
+
+    assert response.status_code == expected_status
+
+
+@pytest.mark.asyncio
 async def test_api_rejects_foreign_origin_and_workspace_change_while_running(tmp_path):
     entered, release = asyncio.Event(), asyncio.Event()
 

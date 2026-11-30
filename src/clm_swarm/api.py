@@ -75,21 +75,16 @@ def create_app(
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
             origin = request.headers.get("origin")
             if origin:
-                parsed = urlparse(origin)
-                if (
-                    parsed.hostname
-                    not in {
-                        "127.0.0.1",
-                        "localhost",
-                        "testserver",
-                    }
-                    or parsed.scheme not in {"http", "https"}
-                    or parsed.port
-                    not in {
-                        request.url.port,
-                        5173,
-                    }
-                ):
+                try:
+                    parsed = urlparse(origin)
+                    allowed = (
+                        parsed.hostname in {"127.0.0.1", "localhost", "testserver"}
+                        and parsed.scheme in {"http", "https"}
+                        and parsed.port in {request.url.port, 5173}
+                    )
+                except ValueError:
+                    allowed = False
+                if not allowed:
                     return JSONResponse(
                         {"detail": "Use the local application to change swarm state."},
                         status_code=403,
