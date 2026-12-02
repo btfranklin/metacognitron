@@ -758,3 +758,70 @@ async def test_correction_when_prior_exchange_folds_prevents_stale_completion(
     assert "revised acceptance rule" in json.dumps(provider.requests[-1].input)
     assert engine.done
     assert engine.result == "Corrected final answer."
+
+
+async def test_completion_validator_defers_and_recovers_across_checkpoint(tmp_path):
+    provider = FakeProvider([
+        reply("tool", [ToolCall("read", "read_context", {})]),
+        reply("pending", text="early"),
+        reply("invalid", text="draft"),
+        reply("still-invalid", text="another draft"),
+        reply("valid", text="accepted"),
+    ])
+    answers = []
+
+    def validate(answer):
+        answers.append(answer)
+        return None if answer == "accepted" else "Include the source."
+
+    kwargs = dict(
+        run_id="review", agent_id="reviewer", task="Review the source.", provider=provider,
+        store=RunStore(tmp_path / "run"), ledger=ExpenseLedger(tmp_path / "expenses.jsonl"),
+    )
+    guard_results = iter(["Waiting for evidence.", None, None, None])
+
+    def guard():
+        return next(guard_results)
+
+    engine = Engine(**kwargs, completion_guard=guard, completion_validator=validate)
+    for _ in range(3):
+        await engine.step()
+    assert answers == ["draft"]
+    assert not engine.done and engine.result is None
+    assert "Include the source." in engine.context.working
+    await engine.checkpoint()
+    with pytest.raises(ValueError, match="Supply the completion validator"):
+        Engine.resume(**kwargs)
+    restored = Engine.resume(**kwargs, completion_guard=guard, completion_validator=validate)
+    assert await restored.run() == "accepted"
+    assert answers == ["draft", "another draft", "accepted"]
+    assert restored.calls_used == 5
+    kinds = [event["kind"] for event in restored.store.events()]
+    assert kinds.count("completion_deferred") == 3
+    assert kinds.count("run_completed") == 1
+
+
+async def test_completion_validator_cannot_exceed_call_limit(tmp_path):
+    provider = FakeProvider([reply("bad", text="draft")])
+    engine = setup(tmp_path, provider, limits=Limits(max_calls=1))
+    engine.completion_validator = lambda _: "Include the source."
+    with pytest.raises(RunLimitError, match="call limit"):
+        await engine.run()
+    assert engine.result is None
+    assert len(provider.requests) == 1
+    assert "run_completed" not in [event["kind"] for event in engine.store.events()]
+
+
+async def test_failed_completion_validator_stops_run(tmp_path):
+    from metacognitron import RunStoppedError
+
+    def broken_validator(answer):
+        raise RuntimeError("Host failure")
+
+    engine = setup(tmp_path, FakeProvider([reply("answer", text="draft")]))
+    engine.completion_validator = broken_validator
+    with pytest.raises(RunStoppedError, match="Completion validator failed"):
+        await engine.run()
+    assert engine.done and engine.result is None
+    kinds = [event["kind"] for event in engine.store.events()]
+    assert "run_stopped" in kinds and "run_completed" not in kinds

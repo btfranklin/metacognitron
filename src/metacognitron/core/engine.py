@@ -48,6 +48,7 @@ class Engine:
         request_observations: Callable[[], str] | None = None,
         completion_guard: Callable[[], str | None] | None = None,
         model_route: Callable[[str], str | None] | None = None,
+        completion_validator: Callable[[str], str | None] | None = None,
     ):
         self.run_id = run_id
         self.agent_id = agent_id
@@ -64,6 +65,7 @@ class Engine:
         self.token_counter = token_counter
         self.request_observations = request_observations
         self.completion_guard = completion_guard
+        self.completion_validator = completion_validator
         self.context = Context(task=task)
         self.tail: list[dict[str, Any]] = []
         self.calls_used = 0
@@ -520,6 +522,18 @@ class Engine:
         await self._fold_tail()
         if not reply.calls:
             reason = self.completion_guard() if self.completion_guard is not None else None
+            if not reason and self.completion_validator is not None:
+                try:
+                    reason = self.completion_validator(reply.text)
+                    if reason is not None and not isinstance(reason, str):
+                        raise TypeError("Expected a string or None.")
+                    if reason == "":
+                        reason = "The completion validator rejected the answer."
+                except Exception as exc:
+                    self.done = True
+                    self.stop_reason = f"Completion validator failed: {type(exc).__name__}."
+                    await self._emit("run_stopped", {"reason": self.stop_reason})
+                    return reply
             if self._response_instructions != self._protected_instructions():
                 await self._emit(
                     "model_reply_superseded",
@@ -901,6 +915,7 @@ class Engine:
             "agent_id": self.agent_id,
             "task": self.context.task,
             "instructions": self._system_prompt,
+            "requires_completion_validator": self.completion_validator is not None,
             "context": self.context.snapshot(),
             "tail": self.tail,
             "tail_model": self._tail_model,
@@ -942,12 +957,16 @@ class Engine:
         request_observations: Callable[[], str] | None = None,
         completion_guard: Callable[[], str | None] | None = None,
         model_route: Callable[[str], str | None] | None = None,
+        completion_validator: Callable[[str], str | None] | None = None,
     ) -> "Engine":
         state = store.load_checkpoint(checkpoint)
         if state["run_id"] != run_id or state["agent_id"] != agent_id:
             raise ValueError("The checkpoint belongs to a different run or agent.")
         if "instructions" not in state:
             raise ValueError("This checkpoint has no saved host instructions. Inspect the run.")
+        if state.get("requires_completion_validator") and not state["done"]:
+            if completion_validator is None:
+                raise ValueError("Supply the completion validator to resume this run.")
         ledger.recover_requests(store, run_id, agent_id)
         engine = cls(
             run_id,
@@ -964,6 +983,7 @@ class Engine:
             request_observations,
             completion_guard,
             model_route,
+            completion_validator,
         )
         engine.context = Context.restore(state["context"])
         engine._system_prompt = state["instructions"]
