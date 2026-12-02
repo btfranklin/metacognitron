@@ -23,6 +23,12 @@ dependencies = [
   "PyYAML>=6.0.4",
 ]
 
+[project.urls]
+Homepage = "https://github.com/btfranklin/metacognitron"
+Issues = "https://github.com/btfranklin/metacognitron/issues"
+Changelog = "https://github.com/btfranklin/metacognitron/releases"
+Repository = "https://github.com/btfranklin/metacognitron.git"
+
 [project.optional-dependencies]
 workbench = [
   "fastapi>=0.142.2",

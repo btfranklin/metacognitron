@@ -1,16 +1,26 @@
 # Metacognitron
 
+![Metacognitron banner](https://raw.githubusercontent.com/btfranklin/metacognitron/main/.github/social%20preview/metacognitron_social_preview.jpg "Metacognitron")
+
+[![Build Status](https://github.com/btfranklin/metacognitron/actions/workflows/python-package.yml/badge.svg)](https://github.com/btfranklin/metacognitron/actions/workflows/python-package.yml) [![Python versions](https://img.shields.io/pypi/pyversions/metacognitron.svg)](https://pypi.org/project/metacognitron/)
+
 Metacognitron is a Python library for agents that choose what to carry into their next model request. An agent can revise its working notes and retrieve earlier tool results by reference. The harness keeps the original task, user corrections, tool results, and expense records. A team can also share findings and delegate work.
 
 ## Install
 
-Use Python 3.14 or later. From the application that will use the library, install the local checkout. Replace the path with the location of Metacognitron.
+Use Python 3.14 or later. Install the published package with pip.
+
+```sh
+python -m pip install metacognitron
+```
+
+To install from a local checkout, replace the package name with the path to the checkout.
 
 ```sh
 python -m pip install /path/to/metacognitron
 ```
 
-The Python library runs in your process. The optional [coding workbench](docs/workbench.md) adds an HTTP service and a 3D interface.
+The Python library runs in your process. The optional [coding workbench](https://github.com/btfranklin/metacognitron/blob/main/docs/workbench.md) adds an HTTP service and a 3D interface.
 
 ## Run one agent
 
@@ -123,7 +133,7 @@ async def compare_notes(root: Path, notes: dict[str, str]):
         await team.close()
 ```
 
-The team saves agent identities, assignments, and shared notes between tasks. Reuse an existing agent ID for a follow-up. The factory supplies tools for each new or resumed run, including delegated work. Omitting the factory enables the built-in coding workspace tools. See the [workbench guide](docs/workbench.md#delegated-workers) for worker model selection and provider settings.
+The team saves agent identities, assignments, and shared notes between tasks. Reuse an existing agent ID for a follow-up. The factory supplies tools for each new or resumed run, including delegated work. Omitting the factory enables the built-in coding workspace tools. See the [workbench guide](https://github.com/btfranklin/metacognitron/blob/main/docs/workbench.md#delegated-workers) for worker model selection and provider settings.
 
 ## Develop
 
@@ -133,4 +143,4 @@ pdm run check
 pdm build
 ```
 
-The Python check uses Perfect Doc, Ruff, mypy, and pytest. Install Perfect Doc on the host. See the [workbench guide](docs/workbench.md) for browser setup and checks, the [implementation guide](docs/implementation.md) for recovery and storage, and the [evaluation guide](docs/evaluation.md) for benchmark use.
+The Python check uses Perfect Doc, Ruff, mypy, and pytest. Install Perfect Doc on the host. See the [workbench guide](https://github.com/btfranklin/metacognitron/blob/main/docs/workbench.md) for browser setup and checks, the [implementation guide](https://github.com/btfranklin/metacognitron/blob/main/docs/implementation.md) for recovery and storage, and the [evaluation guide](https://github.com/btfranklin/metacognitron/blob/main/docs/evaluation.md) for benchmark use.

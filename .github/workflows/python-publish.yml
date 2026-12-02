@@ -1,0 +1,59 @@
+name: Upload Python Package
+
+on:
+    release:
+        types: [published]
+
+permissions:
+    contents: read
+
+jobs:
+    build:
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  ref: ${{ github.event.release.tag_name }}
+                  persist-credentials: false
+            - uses: actions/setup-python@v7
+              with:
+                  python-version-file: .python-version
+            - uses: pdm-project/setup-pdm@v4
+              with:
+                  python-version-file: .python-version
+            - name: Check that the release tag matches the package version
+              env:
+                  RELEASE_TAG: ${{ github.event.release.tag_name }}
+              run: |
+                  python - <<'PY'
+                  import os
+                  import tomllib
+                  from pathlib import Path
+
+                  version = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
+                  if os.environ["RELEASE_TAG"] != f"v{version}":
+                      raise SystemExit(f"The release tag must be v{version}.")
+                  PY
+            - name: Build distributions
+              run: pdm build
+            - uses: actions/upload-artifact@v7
+              with:
+                  name: python-distributions
+                  path: dist/
+                  if-no-files-found: error
+
+    publish:
+        needs: build
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        environment: release
+        permissions:
+            id-token: write
+        steps:
+            - uses: actions/download-artifact@v8
+              with:
+                  name: python-distributions
+                  path: dist/
+            - name: Publish distributions with Trusted Publishing
+              uses: pypa/gh-action-pypi-publish@release/v1

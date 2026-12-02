@@ -18,8 +18,7 @@ reload and exact-request blocking, distinct requests, manual outcome resolution,
 disclosure state, reduced-motion controls, and old or malformed saved action records.
 No API key is used by these browser tests.
 
-Perfect Doc 0.1.0 is installed at `/Users/bt/.local/bin/perfect-doc`. The repository
-contract is `perfect-doc.toml`. `pdm run docs` validates Markdown and local links offline.
+The checks used Perfect Doc 0.1.0. The repository configuration is `perfect-doc.toml`. `pdm run docs` validates Markdown and local links offline.
 The contract covers application documents and packaged prompts; it excludes generated
 task files in `workspace/`. External link reachability is not part of this check.
 

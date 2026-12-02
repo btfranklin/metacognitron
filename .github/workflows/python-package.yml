@@ -1,0 +1,54 @@
+name: Python package
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+        branches: [main]
+    workflow_call:
+
+permissions:
+    contents: read
+
+jobs:
+    check:
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        steps:
+            - uses: actions/checkout@v7
+              with:
+                  persist-credentials: false
+            - uses: actions/setup-python@v7
+              with:
+                  python-version-file: .python-version
+            - uses: pdm-project/setup-pdm@v4
+              with:
+                  python-version-file: .python-version
+                  cache: true
+                  cache-dependency-path: pdm.lock
+            - uses: actions/setup-node@v7
+              with:
+                  node-version: "26"
+                  cache: npm
+                  cache-dependency-path: web/package-lock.json
+            - name: Install dependencies
+              run: |
+                  pdm install --check --frozen-lockfile -G workbench
+                  npm --prefix web ci
+                  npm --prefix web exec playwright install --with-deps chromium
+            - name: Install Perfect Doc
+              env:
+                  PERFECT_DOC_URL: https://github.com/btfranklin/perfect-doc/releases/download/v0.1.0/perfect-doc-0.1.0-x86_64-unknown-linux-gnu.tar.gz
+                  PERFECT_DOC_SHA256: 80da73f3a01ab1301539561812d81213112187e71ad4ee630a0d70e95692cd22
+              run: |
+                  curl --fail --location "$PERFECT_DOC_URL" --output "$RUNNER_TEMP/perfect-doc.tar.gz"
+                  printf '%s  %s\n' "$PERFECT_DOC_SHA256" "$RUNNER_TEMP/perfect-doc.tar.gz" | sha256sum --check
+                  mkdir "$RUNNER_TEMP/perfect-doc-bin"
+                  tar -xzf "$RUNNER_TEMP/perfect-doc.tar.gz" -C "$RUNNER_TEMP/perfect-doc-bin" --strip-components=1
+                  echo "$RUNNER_TEMP/perfect-doc-bin" >> "$GITHUB_PATH"
+            - name: Check source and documentation
+              run: |
+                  pdm run check
+                  npm --prefix web run check
+            - name: Build both distributions
+              run: pdm build
