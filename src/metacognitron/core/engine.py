@@ -49,6 +49,8 @@ class Engine:
         completion_guard: Callable[[], str | None] | None = None,
         model_route: Callable[[str], str | None] | None = None,
         completion_validator: Callable[[str], str | None] | None = None,
+        *,
+        web_search: bool = False,
     ):
         self.run_id = run_id
         self.agent_id = agent_id
@@ -59,6 +61,7 @@ class Engine:
         self.limits = limits
         self.model = model
         self.model_route = model_route
+        self.web_search = web_search
         self._tail_model: str | None = None
         self._tail_route: str | None = None
         self.on_event = on_event
@@ -271,6 +274,7 @@ class Engine:
             tools=self._tool_definitions,
             max_output_tokens=self.limits.output_tokens,
             model=self.model,
+            web_search=self.web_search,
         )
 
     def _request(self) -> ModelRequest:
@@ -328,18 +332,38 @@ class Engine:
             raise RunLimitError("The complete model request exceeds the context token limit.")
         framing_margin = 256 + 8 * (len(request.input) + len(request.tools))
         input_tokens = max(0, estimate - request.max_output_tokens - framing_margin)
+        rate_model = request.model.split("/", 1)[-1] if request.web_search else request.model
         fresh_quote = self.ledger.estimate(
-            request.model,
+            rate_model,
             Usage(input_tokens=input_tokens, output_tokens=request.max_output_tokens),
             service_tier="fast",
         )
         write_quote = self.ledger.estimate(
-            request.model,
+            rate_model,
             Usage(input_tokens, request.max_output_tokens, cache_write_tokens=input_tokens),
             service_tier="fast",
         )
         quotes = [value for value in (fresh_quote, write_quote) if value is not None]
         quote = max(quotes) if quotes else None
+        if request.web_search:
+            route_resolver = getattr(self.provider, "search_route", None)
+            if route_resolver is not None:
+                route = route_resolver(request.model)
+            elif getattr(self.provider, "supports_web_search", False):
+                route = getattr(self.provider, "backend", None)
+            else:
+                route = None
+            if route not in {"openai", "openrouter"}:
+                raise RunLimitError("Hosted web search requires a supported provider route.")
+            try:
+                search_reserve = self.ledger.web_search_reserve(
+                    route, request.model, input_tokens, request.max_output_tokens
+                )
+            except ValueError as exc:
+                raise RunLimitError(str(exc)) from exc
+            if quote is None:
+                raise RunLimitError("No verified price for this search model.")
+            quote += search_reserve
         if cost is not None and quote is not None and cost + quote > self.limits.max_cost_usd:
             raise RunLimitError("The next request would exceed the run cost limit.")
 
@@ -394,6 +418,7 @@ class Engine:
                 "input": request.input,
                 "instructions": request.instructions,
                 "tools": request.tools,
+                "web_search": request.web_search,
                 "max_output_tokens": request.max_output_tokens,
             },
         )
@@ -478,6 +503,7 @@ class Engine:
                 "status": reply.status,
                 "text": reply.text,
                 "output": reply.output,
+                "web_search": reply.web_search,
                 "calls": [
                     {"id": call.id, "name": call.name, "arguments": call.arguments}
                     for call in reply.calls
@@ -574,8 +600,13 @@ class Engine:
                     }
                 )
         tail = output_items
+        # Reserve space for a saved reference until each actual result is available.
+        pending = (
+            "Saved complete result: artifact:" + "0" * 64
+            + "\n[Read the saved result for the remaining text.]"
+        )
         for call in reply.calls:
-            tail.append({"type": "function_call_output", "call_id": call.id, "output": "x" * 12000})
+            tail.append({"type": "function_call_output", "call_id": call.id, "output": pending})
         self.tail = tail
         self._tail_model = request.model
         self._tail_route = (reply.raw_usage or {}).get("route")
@@ -915,6 +946,7 @@ class Engine:
             "agent_id": self.agent_id,
             "task": self.context.task,
             "instructions": self._system_prompt,
+            "web_search": self.web_search,
             "requires_completion_validator": self.completion_validator is not None,
             "context": self.context.snapshot(),
             "tail": self.tail,
@@ -958,6 +990,8 @@ class Engine:
         completion_guard: Callable[[], str | None] | None = None,
         model_route: Callable[[str], str | None] | None = None,
         completion_validator: Callable[[str], str | None] | None = None,
+        *,
+        web_search: bool | None = None,
     ) -> "Engine":
         state = store.load_checkpoint(checkpoint)
         if state["run_id"] != run_id or state["agent_id"] != agent_id:
@@ -984,6 +1018,7 @@ class Engine:
             completion_guard,
             model_route,
             completion_validator,
+            web_search=state.get("web_search", False) if web_search is None else web_search,
         )
         engine.context = Context.restore(state["context"])
         engine._system_prompt = state["instructions"]

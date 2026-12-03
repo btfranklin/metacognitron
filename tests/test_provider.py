@@ -67,3 +67,68 @@ async def test_provider_missing_usage_is_unknown():
     with pytest.raises(ProviderError, match="no usage"):
         await provider.complete(ModelRequest("", [], [], 200, "gpt-6-luna"))
     await client.aclose()
+
+
+async def test_openai_hosted_search_is_bounded_and_exposes_only_provider_evidence():
+    import json
+
+    citation = {
+        "type": "url_citation",
+        "title": "Sample",
+        "url": "https://example.org/source",
+        "start_index": 0,
+        "end_index": 6,
+    }
+    action = {
+        "type": "search",
+        "queries": ["sample"],
+        "sources": [
+            {"type": "url", "url": citation["url"]},
+        ],
+    }
+    outputs = [
+        [
+            {"type": "web_search_call", "status": "completed", "id": "ws1", "action": action},
+            {
+                "type": "message",
+                "content": [
+                    {"type": "output_text", "text": "Earlier."},
+                    {"type": "output_text", "text": "Source.", "annotations": [citation]},
+                ],
+            },
+        ],
+        [{"type": "message", "content": [{"type": "output_text", "text": "No search needed."}]}],
+        [{"type": "web_search_call", "id": "ws2", "status": "incomplete"}],
+    ]
+    host_tool = {"type": "function", "name": "lookup"}
+
+    def respond(request):
+        body = json.loads(request.content)
+        assert body["tools"] == [host_tool, {"type": "web_search", "search_context_size": "low"}]
+        assert body["max_tool_calls"] == 1
+        assert "web_search_call.action.sources" in body["include"]
+        return httpx.Response(
+            200,
+            json={
+                "id": "resp",
+                "output": outputs.pop(0),
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        provider = OpenAIProvider("test", client=client)
+        request = ModelRequest("", [], [host_tool], 100, "gpt-6.2-astra", web_search=True)
+        reply = await provider.complete(request)
+        unused = await provider.complete(request)
+        incomplete = await provider.complete(request)
+
+    assert reply.calls == []
+    assert reply.raw_usage["web_search_calls"] == 1
+    assert reply.web_search[0]["sources"] == action["sources"]
+    normalized = reply.web_search[0]["citations"][0]
+    assert reply.text[normalized["start_index"] : normalized["end_index"]] == "Source"
+    assert normalized["url"] == citation["url"]
+    assert reply.output[1]["content"][1]["annotations"] == [citation]
+    assert unused.web_search == [] and unused.raw_usage["web_search_calls"] == 0
+    assert incomplete.raw_usage["web_search_calls"] is None

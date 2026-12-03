@@ -66,6 +66,12 @@ class ModelRoutes:
             return native
         return "openrouter" if self.settings.openrouter_key else None
 
+    def search_route(self, model: str) -> str | None:
+        route = self.route(model)
+        if model == AUTO_CODE or route not in {"openai", "openrouter"}:
+            return None
+        return route
+
     def prices(self, model: str, ledger: ExpenseLedger) -> dict[str, float]:
         # The same caps bound the reservation and the price accepted by OpenRouter.
         pool = self.candidates if model == AUTO_CODE else (canonical(model),)
@@ -103,6 +109,8 @@ class ModelRoutes:
         route = self.route(request.model)
         if route is None:
             raise RunLimitError(f"No key is available to call {request.model}.")
+        if request.web_search and self.search_route(request.model) is None:
+            raise RunLimitError(f"Hosted web search is unavailable for {request.model} on {route}.")
         model = canonical(request.model)
         native = model.split("/", 1)[1]
         if route == "openai":

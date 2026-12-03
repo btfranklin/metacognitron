@@ -825,3 +825,39 @@ async def test_failed_completion_validator_stops_run(tmp_path):
     assert engine.done and engine.result is None
     kinds = [event["kind"] for event in engine.store.events()]
     assert "run_stopped" in kinds and "run_completed" not in kinds
+
+
+async def test_hosted_search_grant_and_evidence_survive_a_checkpoint(tmp_path):
+    from dataclasses import replace
+
+    class SearchProvider(FakeProvider):
+        backend = "openai"
+        supports_web_search = True
+
+    citation = {"url": "https://example.org/", "title": "Example"}
+    evidence = [{"action": "search", "citations": [citation]}]
+    provider = SearchProvider([replace(reply("search", text="Example"), web_search=evidence)])
+    args = dict(
+        run_id="research", agent_id="reader", task="Find a source.", provider=provider,
+        model="gpt-6.2-sol", store=RunStore(tmp_path / "run"),
+        ledger=ExpenseLedger(tmp_path / "expenses.jsonl"),
+    )
+    engine = Engine(**args, web_search=True)
+    await engine.checkpoint()
+    resumed = Engine.resume(**args)
+    assert await resumed.run() == "Example"
+    assert provider.requests[0].web_search
+    event = next(e for e in engine.store.events() if e["kind"] == "model_reply")
+    assert event["payload"]["web_search"] == evidence
+
+
+async def test_unsupported_hosted_search_stops_before_dispatch(tmp_path):
+    provider = FakeProvider([])
+    engine = Engine(
+        "research", "reader", "Find a source.", provider, RunStore(tmp_path / "run"),
+        ExpenseLedger(tmp_path / "expenses.jsonl"), web_search=True,
+    )
+    with pytest.raises(RunLimitError, match="supported provider route"):
+        await engine.run()
+    assert not provider.requests
+    assert not engine.ledger.records()

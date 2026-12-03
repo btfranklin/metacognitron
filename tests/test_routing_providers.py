@@ -150,3 +150,60 @@ async def test_transport_does_not_expose_error_response_body():
         provider = ChatCompletionsProvider("google", "key", client)
         with pytest.raises(ProviderError, match=r"^The model provider returned HTTP 400\.$"):
             await provider.complete(ModelRequest("", [], [], 100, "gemini-4-hydrogen"))
+
+
+async def test_hosted_search_tools_preserve_router_receipts_and_citations():
+    citation = {
+        "url": "https://example.org/",
+        "title": "Example",
+        "start_index": 0,
+        "end_index": 7,
+        "content": "Source excerpt",
+    }
+    annotation = {"type": "url_citation", "url_citation": citation}
+    receipt = {"web_search_requests": 1}
+    tool = {"type": "function", "name": "record"}
+
+    def respond(request):
+        body = json.loads(request.content)
+        assert body["tools"][0] == {"type": "function", "function": {"name": "record"}}
+        search = body["tools"][1]
+        assert search["type"] == "openrouter:web_search"
+        assert search["parameters"]["engine"] == "exa"
+        assert search["parameters"]["max_uses"] == body["max_tool_calls"] == 1
+        return httpx.Response(
+            200,
+            json={
+                "id": "gen",
+                "usage": {
+                    "prompt_tokens": 10,
+                    "completion_tokens": 9,
+                    "cost": 0.008,
+                    "server_tool_use": receipt,
+                },
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": "Example",
+                            "annotations": [annotation],
+                        },
+                    }
+                ],
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        request = ModelRequest("", [], [tool], 70, "sample", web_search=True)
+        provider = ChatCompletionsProvider("openrouter", "test", client)
+        assert provider.supports_web_search
+        reply = await provider.complete(request)
+        google = ChatCompletionsProvider("google", "test", client)
+        assert not google.supports_web_search
+        with pytest.raises(ValueError, match="direct Google"):
+            await google.complete(request)
+    assert reply.web_search == [{"action": "search", "count": 1, "citations": [citation]}]
+    assert reply.output[0]["annotations"] == [annotation]
+    assert reply.calls == []
+    assert reply.raw_usage["route"] == "openrouter"
+    assert reply.raw_usage["cost"] == 0.008

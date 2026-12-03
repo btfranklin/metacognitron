@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
@@ -46,6 +46,7 @@ class ModelRequest:
     session_id: str | None = None
     allowed_models: tuple[str, ...] = ()
     max_price: dict[str, float] | None = None
+    web_search: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +60,7 @@ class ModelReply:
     service_tier: str = "default"
     status: str = "completed"
     raw_usage: dict[str, Any] | None = None
+    web_search: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)

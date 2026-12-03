@@ -4,6 +4,10 @@ from typing import Any, Protocol
 
 from .models import ModelReply, ModelRequest
 
+# These bounds apply to both the search request and its expense reservation.
+OPENROUTER_SEARCH_MAX_RESULTS = 5
+OPENROUTER_SEARCH_MAX_CHARACTERS = 2000
+
 
 class ToolRejectedError(RuntimeError):
     """A task tool rejected an action before it could have an external effect."""

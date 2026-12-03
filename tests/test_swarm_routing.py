@@ -32,6 +32,21 @@ async def test_direct_key_has_priority(tmp_path, openai, google, router, target,
         await routes.close()
 
 
+async def test_search_uses_only_supported_fixed_routes(tmp_path):
+    from metacognitron.core import ModelRequest, RunLimitError
+
+    routes = ModelRoutes(Settings(tmp_path, tmp_path / "state", openrouter_key="r", google_key="g"))
+    try:
+        assert routes.search_route("gpt-6.2-sol") == "openrouter"
+        assert routes.search_route("gemini-4-hydrogen") is None
+        assert routes.search_route("openrouter/auto-code") is None
+        request = ModelRequest("", [], [], 128, "openrouter/auto-code", web_search=True)
+        with pytest.raises(RunLimitError, match="Hosted web search is unavailable"):
+            await routes.dispatch(request, "run", ExpenseLedger(tmp_path / "expenses.jsonl"))
+    finally:
+        await routes.close()
+
+
 async def test_service_dispatches_only_the_configured_model(tmp_path):
     settings = Settings(
         tmp_path, tmp_path / "state", openrouter_key="key", model="google/gemini-4-hydrogen"

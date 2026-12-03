@@ -187,7 +187,10 @@ async def test_api_rejects_foreign_origin_and_workspace_change_while_running(tmp
 
 
 @pytest.mark.asyncio
-async def test_imported_team_can_share_host_evidence_without_workspace_access(tmp_path):
+async def test_imported_team_can_share_host_evidence_without_workspace_access(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", str(tmp_path / "empty-cache"))
     writes = {"path": "forbidden.py", "content": "x", "expected": ""}
     provider = ScriptProvider(
         [

@@ -8,7 +8,11 @@ from uuid import uuid4
 import httpx
 
 from metacognitron.core.models import ModelReply, ModelRequest, ToolCall, Usage
-from metacognitron.core.provider import ProviderError
+from metacognitron.core.provider import (
+    OPENROUTER_SEARCH_MAX_CHARACTERS,
+    OPENROUTER_SEARCH_MAX_RESULTS,
+    ProviderError,
+)
 
 _URLS = {
     "google": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
@@ -48,9 +52,15 @@ class ChatCompletionsProvider:
         self.api_key = api_key
         self.client = client
 
+    @property
+    def supports_web_search(self) -> bool:
+        return self.backend == "openrouter"
+
     async def complete(self, request: ModelRequest) -> ModelReply:
+        if request.web_search and not self.supports_web_search:
+            raise ValueError("The direct Google chat route does not support hosted web search.")
         headers = {"Authorization": f"Bearer {self.api_key}"}
-        body = {
+        body: dict[str, Any] = {
             "model": request.model,
             "messages": _messages(request),
             "max_completion_tokens": request.max_output_tokens,
@@ -58,6 +68,20 @@ class ChatCompletionsProvider:
         if request.tools:
             body["tools"] = [_tool(tool, self.backend) for tool in request.tools]
         if self.backend == "openrouter":
+            if request.web_search:
+                body.setdefault("tools", []).append(
+                    {
+                        "type": "openrouter:web_search",
+                        "parameters": {
+                            "engine": "exa",
+                            "mode": "fast",
+                            "max_uses": 1,
+                            "max_results": OPENROUTER_SEARCH_MAX_RESULTS,
+                            "max_characters": OPENROUTER_SEARCH_MAX_CHARACTERS,
+                        },
+                    }
+                )
+                body["max_tool_calls"] = 1
             headers["X-OpenRouter-Metadata"] = "enabled"
             if request.session_id:
                 body["session_id"] = request.session_id
@@ -112,12 +136,32 @@ class ChatCompletionsProvider:
         if "provider" in payload:
             raw_usage["provider"] = payload["provider"]
 
+        searches: list[dict[str, Any]] = []
+        annotations = message.get("annotations") or []
+        if self.backend == "openrouter":
+            raw_usage["route"] = self.backend
+            citations = [
+                item["url_citation"]
+                for item in annotations
+                if item.get("type") == "url_citation"
+                and (item.get("url_citation") or {}).get("url")
+            ]
+            server_use = (
+                raw_usage.get("server_tool_use") or raw_usage.get("server_tool_use_details") or {}
+            )
+            count = server_use.get("web_search_requests", 0)
+            if isinstance(count, int) and count > 0:
+                searches.append({"action": "search", "count": count, "citations": citations})
+            elif citations:
+                searches.append({"action": "citations", "citations": citations})
+
         calls = []
         output = [
             {
                 "type": "message",
                 "role": "assistant",
                 "content": [{"type": "output_text", "text": text}] if text else [],
+                **({"annotations": annotations} if annotations else {}),
                 **{field: message[field] for field in _ASSISTANT_STATE if field in message},
             }
         ]
@@ -157,6 +201,7 @@ class ChatCompletionsProvider:
             service_tier=payload.get("service_tier") or "default",
             status=status,
             raw_usage=raw_usage,
+            web_search=searches,
         )
 
 

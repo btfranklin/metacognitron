@@ -34,6 +34,13 @@ class BudgetedProvider:
     def __init__(self, swarm: "Swarm", provider: Any, agent_id: str, run_id: str):
         self.swarm, self.provider, self.agent_id, self.run_id = swarm, provider, agent_id, run_id
 
+    def search_route(self, model: str) -> str | None:
+        if isinstance(self.provider, ModelRoutes):
+            return self.provider.search_route(model)
+        if getattr(self.provider, "supports_web_search", False):
+            return getattr(self.provider, "backend", None)
+        return None
+
     def swarm_budget(self) -> Decimal:
         total = self.swarm.ledger.summary()
         if total["unpriced_calls"]:
@@ -91,6 +98,16 @@ class BudgetedProvider:
                     "This model has no verified price. Add a rate before running it."
                 )
             reserve = max(q for q in quotes if q is not None)
+        if request.web_search:
+            route = self.search_route(request.model)
+            if route is None:
+                raise RunLimitError(f"Hosted web search is unavailable for {request.model}.")
+            try:
+                reserve += ledger.web_search_reserve(
+                    route, request.model, input_bound, request.max_output_tokens
+                )
+            except ValueError as exc:
+                raise RunLimitError(str(exc)) from exc
         async with self.reserve(reserve):
             if isinstance(self.provider, ModelRoutes):
                 reply = await self.provider.dispatch(request, self.run_id, ledger)

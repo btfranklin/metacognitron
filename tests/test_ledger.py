@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
@@ -160,3 +161,34 @@ def test_gemini_introductory_rate_expires(tmp_path):
     for model in ("gemini-4-argon", "gemini-4-carbon"):
         assert ledger.estimate(model, usage, on="2026-11-30") == Decimal("2")
         assert ledger.estimate(model, usage, on="2026-12-01") == Decimal("4")
+
+
+def test_web_search_fee_and_router_receipt_are_charged_once(tmp_path):
+    ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
+    reply = model_reply()
+    base = ledger.estimate(reply.model, reply.usage)
+    assert base is not None
+    direct = replace(reply, raw_usage={"route": "openai", "web_search_calls": 1})
+    row = ledger.record("run", "agent", direct)
+    assert Decimal(row["cost_usd"]) == base + Decimal("0.01")
+    assert Decimal(row["web_search_fee_usd"]) == Decimal("0.01")
+    assert ledger.record("run", "agent", direct) == row
+    # The OpenRouter receipt already includes tools and tokens.
+    router = replace(reply, id="router", raw_usage={
+        "route": "openrouter", "cost": "0.021", "web_search_calls": 1,
+    })
+    assert Decimal(ledger.record("r", "a", router)["cost_usd"]) == Decimal("0.021")
+
+
+def test_indeterminate_search_charge_remains_unknown(tmp_path):
+    ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
+    reply = replace(model_reply(), raw_usage={"route": "openai", "web_search_calls": None})
+    assert ledger.record("run", "agent", reply)["cost_usd"] is None
+    assert ledger.summary()["unpriced_calls"] == 1
+
+
+def test_search_reservation_includes_content_and_the_route_fee(tmp_path):
+    ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
+    for route, fee in (("openai", "0.01"), ("openrouter", "0.007")):
+        quote = ledger.web_search_reserve(route, "openai/gpt-6.2-sol", 1000, 256)
+        assert Decimal(fee) < quote < Decimal("2")

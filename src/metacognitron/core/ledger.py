@@ -12,6 +12,7 @@ from typing import Any
 
 from .jsonl import append_record, read_records
 from .models import ModelReply, Usage
+from .provider import OPENROUTER_SEARCH_MAX_CHARACTERS, OPENROUTER_SEARCH_MAX_RESULTS
 from .store import RunStore
 
 _MICRO = Decimal("1000000")
@@ -119,6 +120,32 @@ class ExpenseLedger:
             + Decimal(usage.output_tokens) * rate["output"]
         ) / _MICRO
 
+    def web_search_reserve(self, route: str, model: str, inputs: int, outputs: int) -> Decimal:
+        """Estimate the extra cost of one allowed server search and its model input."""
+        if route not in self.rate_data["web_search"]:
+            raise ValueError(f"Hosted web search is unavailable on route {route}.")
+        name = model.split("/", 1)[-1]
+        if route == "openai":
+            # The low search setting has no exact token bound. Reserve the search context limit.
+            extra_inputs = 128_000
+            extra_outputs = 0
+        else:
+            # OpenRouter can run inference again with the prompt, the call, and the results.
+            # A Unicode character can occupy four bytes. Include the result and call framing.
+            result_bytes = 4 * OPENROUTER_SEARCH_MAX_RESULTS * OPENROUTER_SEARCH_MAX_CHARACTERS
+            extra_inputs = inputs + outputs + result_bytes + 4096
+            extra_outputs = outputs
+        combined_inputs = inputs + extra_inputs
+        # Account for long-context thresholds that the extra results could cross.
+        full = self.estimate(name, Usage(combined_inputs, outputs + extra_outputs,
+                                         cache_write_tokens=combined_inputs))
+        fresh = self.estimate(name, Usage(combined_inputs, outputs + extra_outputs))
+        baseline = self.estimate(name, Usage(inputs, outputs))
+        if full is None or fresh is None or baseline is None:
+            raise ValueError(f"No verified search price for model {model}.")
+        call_fee = Decimal(self.rate_data["web_search"][route]["per_call_usd"])
+        return call_fee + max(full, fresh) - baseline
+
     def record(
         self, run_id: str, agent_id: str, reply: ModelReply, request_id: str | None = None
     ) -> dict[str, Any]:
@@ -190,6 +217,19 @@ class ExpenseLedger:
                 row["context_rate"] = "short"
             rate = {key: value * multiplier for key, value in rate.items()}
             cost = self.estimate(model, usage, reply.service_tier, on=rate_date)
+            if row["route"] == "openai" and "web_search_calls" in raw:
+                count = raw["web_search_calls"]
+                if type(count) is int and count >= 0:
+                    search_rate = self.rate_data["web_search"]["openai"]
+                    fee = count * Decimal(search_rate["per_call_usd"])
+                    row["web_search_fee_usd"] = str(fee)
+                    row["web_search_price_source"] = search_rate["source"]
+                    row["web_search_price_verified_on"] = search_rate["verified_on"]
+                    if cost is not None:
+                        cost += fee
+                else:
+                    row["unpriced_reason"] = "unknown number of billed web searches"
+                    cost = None
             row["rates_per_million"] = {key: str(value) for key, value in rate.items()}
             row["cost_usd"] = (
                 str(cost.quantize(Decimal("0.0000000001"))) if cost is not None else None

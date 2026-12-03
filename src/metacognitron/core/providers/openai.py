@@ -11,6 +11,9 @@ from metacognitron.core.provider import ProviderError
 
 
 class OpenAIProvider:
+    backend = "openai"
+    supports_web_search = True
+
     def __init__(
         self,
         api_key: str,
@@ -37,7 +40,7 @@ class OpenAIProvider:
         messages = request.input
         if request.instructions:
             messages = [{"role": "developer", "content": request.instructions}, *messages]
-        body = {
+        body: dict[str, Any] = {
             "model": request.model,
             "input": messages,
             "tools": request.tools,
@@ -48,6 +51,10 @@ class OpenAIProvider:
             "include": ["reasoning.encrypted_content"],
             "service_tier": "default",
         }
+        if request.web_search:
+            body["tools"] = [*request.tools, {"type": "web_search", "search_context_size": "low"}]
+            body["max_tool_calls"] = 1
+            body["include"].append("web_search_call.action.sources")
         try:
             response = await self.client.post(
                 f"{self.base_url}/responses", headers=headers, json=body
@@ -66,6 +73,9 @@ class OpenAIProvider:
         payload: dict[str, Any] = response.json()
         calls: list[ToolCall] = []
         text_parts: list[str] = []
+        text_offset = 0
+        searches: list[dict[str, Any]] = []
+        citations: list[dict[str, Any]] = []
         output = payload.get("output", [])
         for item in output:
             if item.get("type") == "function_call":
@@ -76,14 +86,50 @@ class OpenAIProvider:
                 except (ValueError, KeyError) as exc:
                     arguments = {"_invalid_arguments": str(exc)}
                 calls.append(ToolCall(item["call_id"], item["name"], arguments))
+            elif item.get("type") == "web_search_call":
+                action = item.get("action") or {}
+                searches.append(
+                    {
+                        **action,
+                        "action": action.get("type", "unknown"),
+                        "id": item.get("id"),
+                        "status": item.get("status"),
+                    }
+                )
             elif item.get("type") == "message":
                 for part in item.get("content", []):
                     if part.get("type") in {"output_text", "refusal"}:
-                        text_parts.append(part.get("text", part.get("refusal", "")))
+                        # Convert offsets within this part to offsets within reply.text.
+                        for annotation in part.get("annotations") or []:
+                            if annotation.get("type") == "url_citation" and annotation.get("url"):
+                                citation = dict(annotation)
+                                for field in ("start_index", "end_index"):
+                                    if isinstance(citation.get(field), int):
+                                        citation[field] += text_offset
+                                citations.append(citation)
+                        part_text = part.get("text", part.get("refusal", ""))
+                        text_parts.append(part_text)
+                        text_offset += len(part_text) + 1
         usage = payload.get("usage")
         if usage is None:
             # The engine must record this as unpriced. Do not invent zero usage.
             raise ProviderError("The provider response has no usage record.", payload.get("id", ""))
+        if request.web_search or searches:
+            usage["route"] = self.backend
+            usage["rate_model"] = request.model
+            known_actions = {"search", "open_page", "find_in_page"}
+            usage["web_search_calls"] = (
+                sum(record["action"] == "search" for record in searches)
+                if not (citations and not searches)
+                and all(record["action"] in known_actions for record in searches)
+                else None
+            )
+        if citations:
+            if len(searches) == 1:
+                searches[0]["citations"] = citations
+            else:
+                # The provider attaches citations to a message, independent of any one search.
+                searches.append({"action": "citations", "citations": citations})
         details = usage.get("input_tokens_details") or {}
         return ModelReply(
             id=payload["id"],
@@ -100,4 +146,5 @@ class OpenAIProvider:
             service_tier=payload.get("service_tier") or "default",
             status=payload.get("status", "completed"),
             raw_usage=usage,
+            web_search=searches,
         )

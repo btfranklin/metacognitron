@@ -1,6 +1,10 @@
 {
   "source": "https://developers.openai.com/api/docs/pricing",
   "verified_on": "2026-10-03",
+  "web_search": {
+    "openai": {"per_call_usd": "0.01", "source": "https://developers.openai.com/api/docs/pricing", "verified_on": "2026-12-02"},
+    "openrouter": {"per_call_usd": "0.007", "source": "https://openrouter.ai/docs/guides/features/server-tools/web-search", "verified_on": "2026-12-02"}
+  },
   "units": "USD per 1M tokens",
   "long_context_threshold": 272000,
   "long_context_models": ["gpt-6-luna", "gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"],

@@ -66,6 +66,31 @@ Pass `completion_validator=` to check a proposed final answer. The callback rece
 
 Use `await agent.step()` when your application controls individual turns. Use `Engine.resume(...)` with the same run ID, agent ID, store, ledger, and tools to load a checkpoint. Inspect stopped runs before retrying. Requests and tool outputs can contain private data. Choose a storage directory with the same access controls as the source data.
 
+## Enable hosted web search
+
+Set `web_search=True` when you create an `Engine` to let the agent search the web.
+For the example above, change the task to
+`"Search for IANA's Example Domains page and cite its stated purpose."`
+and add `web_search=True,` to the engine arguments.
+The agent decides when to search. The default is off. A checkpoint retains this setting.
+Pass `web_search=False` to `Engine.resume` to turn it off.
+
+Use a search-capable model with `OpenAIProvider` or with
+`ChatCompletionsProvider("openrouter", api_key, client)`. For OpenRouter, use a
+qualified model ID such as `openai/gpt-6.2-sol`. Each request permits one hosted search.
+The direct Google Chat adapter does not support hosted search.
+
+Use `reply.web_search` after `await agent.step()` to inspect the provider's search
+records and citations. When you use `await agent.run()`, these records are also in
+the `web_search` field of each saved `model_reply` event. The answer is still a string.
+Use the cited URLs to show clickable sources with the answer. An empty list means
+the provider supplied no search evidence for that reply.
+
+The budget check reserves funds for the search and the model tokens it can add.
+The expense ledger uses the OpenRouter receipt or the estimated OpenAI charge.
+See [OpenAI web search](https://developers.openai.com/api/docs/guides/tools-web-search)
+and [OpenRouter web search](https://openrouter.ai/docs/guides/features/server-tools/web-search).
+
 ## Supply application tools
 
 Pass a `ToolSet` as `tools=` to the engine. Its `definitions()` method returns the function schemas the model can see. Its asynchronous `execute(name, arguments, call_id)` method validates the request, performs the action, and returns the result. The harness supplies the context and artifact tools. Give each application tool a distinct name.
