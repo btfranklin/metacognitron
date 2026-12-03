@@ -6,6 +6,10 @@
 
 Metacognitron is a Python library for agents that choose what to carry into their next model request. An agent can revise its working notes and retrieve earlier tool results by reference. The harness keeps the original task, user corrections, tool results, and expense records. A team can also share findings and delegate work.
 
+Metacognitron adapts the technique of letting an agent edit the working context
+that it receives on its next model call. The technique comes from Rulin Shao
+et al. (2026). [Context Language Models](https://arxiv.org/abs/2609.37725)
+
 ## Install
 
 Use Python 3.14 or later. Install the published package with pip.

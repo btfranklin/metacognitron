@@ -2,6 +2,17 @@
 
 This project implements the context editing harness and a coding swarm. It does not change model weights or inference caches.
 
+## Research basis
+
+Rulin Shao et al. (2026) describe a technique that gives the model control of
+its live context through an editable file. Edits to that file change the
+context for the next model call. [Context Language Models](https://arxiv.org/abs/2609.37725)
+
+Metacognitron adapts this technique to an API-based harness. The model edits
+its working Markdown through a tool. The harness uses the revised Markdown
+to build the next request and protects the original task, user corrections,
+and action records from those edits.
+
 ## Required evidence
 
 - The agent core can run with a fake provider. An accepted edit changes the next request.
