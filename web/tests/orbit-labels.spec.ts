@@ -87,7 +87,7 @@ test('shelves prioritize the active mission and never pulse for unrelated notes'
   const point = new Vector3();
   shelves.updateNotes(notes, new Set(['lead', 'worker']));
   expect(shelves.projectKey('11', point)).toBe(true);
-  expect(shelves.projectKey('9', point)).toBe(false);
+  expect(shelves.projectKey('9', point)).toBe(true);
   shelves.publish(notes[9], 1, 10);
   expect(shelves.render(1.2, 1, false)).toBe(0);
   const opacity = (index: number) => ((shelves.group.children[index].children[0] as Mesh).material as MeshBasicMaterial).opacity;
@@ -96,5 +96,5 @@ test('shelves prioritize the active mission and never pulse for unrelated notes'
   expect(shelves.render(2.1, 1, false)).toBeGreaterThan(0);
   shelves.updateNotes(notes, new Set(['old']));
   expect(shelves.currentWrite(2.2)).toBeUndefined();
-  expect(shelves.projectKey('11', point)).toBe(false);
+  expect(shelves.projectKey('11', point)).toBe(true);
 });

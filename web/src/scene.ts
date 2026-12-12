@@ -10,12 +10,14 @@ import { agentPositions, firstAgentPosition, orbitAimY, orbitRise, orbitSphereDi
 import { OrbitLabels, type AgentLabel, type OrbitAnchor } from './orbit-labels';
 import './orbit-labels.css';
 import { peerTransfer, peerTransferColors, type PeerTransfer } from './peer-transfer';
+import { displayModel, modelColor, shapeForAgent, type AgentShape } from './agent-appearance';
+import { notePlasma } from './note-plasma';
 import { SelectionPlasma } from './plasma';
 import { gatewayRadius, reportsWebReturn, webGateway } from './web-gateway';
 import { SharedShelves } from './shared-shelves';
 import type { Agent, SharedEntry, SwarmEvent } from './types';
 
-type AgentShape = 'shard' | 'octahedron' | 'dodecahedron' | 'icosahedron' | 'tetrahedron' | 'prism';
+type HitTarget = AgentForm | 'column' | { noteKey: string };
 type AgentForm = {
   edit?: EditFragments;
   root: THREE.Group;
@@ -62,18 +64,10 @@ type Beam = {
   requestId?: string;
   peer?: PeerTransfer;
   noteKey?: string;
+  plasma?: ReturnType<typeof notePlasma>;
   inward: boolean;
   created: number;
 };
-const roleShapes: Record<string, AgentShape> = {
-  builder: 'shard', researcher: 'octahedron', reviewer: 'dodecahedron',
-  coordinator: 'octahedron', tester: 'tetrahedron', designer: 'prism', writer: 'dodecahedron',
-};
-const crystalColors: Record<AgentShape, number> = {
-  shard: 0x79aaff, octahedron: 0x57e5e1, dodecahedron: 0xb88eff,
-  icosahedron: 0xffba98, tetrahedron: 0x8fe6a4, prism: 0xf49fc7,
-};
-const shapes = Object.keys(crystalColors) as AgentShape[];
 
 /** Show an accepted context change. Gold fragments enter and blue fragments leave. */
 class EditFragments {
@@ -149,7 +143,6 @@ export class SwarmScene {
   private room!: ReturnType<typeof observatoryRoom>;
   private gateway!: ReturnType<typeof webGateway>;
   private webSourcesAvailable = false;
-  private palette = new THREE.Color();
   private energyColor = new THREE.Color();
   private focusPoint = new THREE.Vector3();
   private trackedPoint = new THREE.Vector3();
@@ -159,7 +152,7 @@ export class SwarmScene {
   private pointer = new THREE.Vector2();
   private intersections: THREE.Intersection[] = [];
   private hoverPoint: THREE.Vector2 | null = null;
-  private hovered?: AgentForm | 'column';
+  private hovered?: HitTarget;
   private root = new THREE.Group();
   private agentGroup = new THREE.Group();
   private forms: AgentForm[] = [];
@@ -182,7 +175,7 @@ export class SwarmScene {
   private rotationOverridden = false;
   private selectedId: string | null = null;
   private onSelect: (id: string) => void;
-  private onOpenShared: () => void;
+  private onOpenShared: (key?: string) => void;
   private onRotationChange: (enabled: boolean) => void;
   private pointerDown = { x: 0, y: 0 };
   private pointerMoved = false;
@@ -199,7 +192,7 @@ export class SwarmScene {
   private listeners = new AbortController();
 
   constructor(
-    canvas: HTMLCanvasElement, onSelect: (id: string) => void, onOpenShared: () => void,
+    canvas: HTMLCanvasElement, onSelect: (id: string) => void, onOpenShared: (key?: string) => void,
     onRotationChange: (enabled: boolean) => void,
   ) {
     this.canvas = canvas;
@@ -306,7 +299,7 @@ export class SwarmScene {
   }
 
   agentColor(agent: Agent): string {
-    const color = agent.id === this.selectedId ? 0xffbd68 : crystalColors[this.shapeForAgent(agent)];
+    const color = modelColor(displayModel(agent));
     return '#' + color.toString(16).padStart(6, '0');
   }
 
@@ -316,6 +309,10 @@ export class SwarmScene {
 
   updateSharedNotes(notes: readonly SharedEntry[], missionRuns?: ReadonlySet<string>): void {
     if (!this.unavailable) this.shelves.updateNotes(notes, missionRuns);
+  }
+
+  selectSharedNote(key?: string): void {
+    if (!this.unavailable) this.shelves.selectedKey = key;
   }
 
   notePublished(note: SharedEntry, eventId: number): void {
@@ -390,7 +387,7 @@ export class SwarmScene {
         this.agentGroup.add(form.root);
       }
       old.delete(agent.id);
-      const shape = this.shapeForAgent(agent);
+      const shape = shapeForAgent(agent);
       if (form.shape !== shape) {
         const geometry = this.shapeGeometry(shape);
         form.body.geometry.dispose();
@@ -406,7 +403,7 @@ export class SwarmScene {
       if (form.agent.run_id !== agent.run_id) form.edit?.reset();
       form.agent = agent;
       form.base.copy(point);
-      const color = crystalColors[shape];
+      const color = modelColor(displayModel(agent));
       form.color.setHex(color);
       (form.interior.material as THREE.PointsMaterial).color.setHex(color);
       form.plasma.setColor(0xffab40);
@@ -433,7 +430,7 @@ export class SwarmScene {
     if (event.kind === 'shared.read') this.makeBeam(agentId, 0x9a7cff, true, 'column');
     if (event.kind === 'shared.write') {
       const write = this.shelves.currentWrite(this.clock.getElapsed());
-      if (write?.eventId === event.id) this.makeBeam(agentId, 0xe38cf0, false, 'column', { noteKey: write.note.key });
+      if (write?.eventId === event.id) this.makeBeam(agentId, 0x7bf4ff, false, 'column', { noteKey: write.note.key });
     }
     if (reportsWebReturn(event)) {
       const requestId = typeof event.payload.request_id === 'string' ? event.payload.request_id : undefined;
@@ -586,7 +583,7 @@ export class SwarmScene {
           float band = exp(-pow((fract(vUv.y - uTime * 0.055) - 0.5) / 0.035, 2.0));
           float ends = smoothstep(0.0, 0.035, vUv.y) * smoothstep(0.0, 0.035, 1.0 - vUv.y);
           vec3 color = mix(vec3(1.0, 0.43, 0.09), vec3(1.0, 0.79, 0.42), 0.5 + 0.5 * sin(vUv.y * 4.2 + uTime * 0.15));
-          float density = 0.026 + rim * 0.45 + scan * 0.028 + rails * 0.32 + band * 0.12;
+          float density = 0.018 + rim * 0.45 + scan * 0.020 + rails * 0.20 + band * 0.075;
           gl_FragColor = vec4(color * (1.1 + rim * 0.45), density * ends * uFade);
         }
       `,
@@ -628,7 +625,7 @@ export class SwarmScene {
     collar.position.y = columnFootY + 0.093;
     this.contextColumn.add(collar);
     const columnGlow = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: this.glowTexture(), color: 0xff9a31, transparent: true, opacity: 0.39,
+      map: this.glowTexture(), color: 0xff9a31, transparent: true, opacity: 0.25,
       depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
     }));
     columnGlow.scale.set(1.70, 6.4, 1);
@@ -654,17 +651,10 @@ export class SwarmScene {
     this.scene.add(this.contextColumn);
   }
 
-  private shapeForAgent(agent: Agent): AgentShape {
-    const name = (agent.role === 'Worker' ? agent.name : agent.role).trim().toLowerCase();
-    if (Object.hasOwn(roleShapes, name)) return roleShapes[name];
-    let hash = 0;
-    for (const letter of name) hash = (hash * 31 + letter.charCodeAt(0)) >>> 0;
-    return shapes[hash % shapes.length];
-  }
-
   private shapeGeometry(shape: AgentShape): THREE.BufferGeometry {
     let geometry: THREE.BufferGeometry;
     switch (shape) {
+      case 'cube': geometry = new THREE.BoxGeometry(0.49, 0.49, 0.49).rotateX(0.33).rotateY(0.52); break;
       case 'shard': geometry = new ConvexGeometry([
         [-0.14, 0.38, -0.06], [0.18, 0.26, -0.13], [0.34, 0.09, 0.10],
         [0.23, -0.21, 0.08], [-0.02, -0.37, -0.04], [-0.30, -0.16, 0.12],
@@ -720,8 +710,8 @@ export class SwarmScene {
   private makeForm(agent: Agent, position: THREE.Vector3, index: number): AgentForm {
     const root = new THREE.Group();
     const visual = new THREE.Group();
-    const shape = this.shapeForAgent(agent);
-    const color = crystalColors[shape];
+    const shape = shapeForAgent(agent);
+    const color = modelColor(displayModel(agent));
     const opening = { value: 0 };
     const material = new THREE.ShaderMaterial({
       uniforms: {
@@ -954,9 +944,11 @@ export class SwarmScene {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(particlePositions, 3));
     const particles = new THREE.Points(geometry, new THREE.PointsMaterial({ map: this.glowTexture(), color, size: target === 'web' || target === 'peer' ? 0.16 : 0.10, transparent: true, opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false }));
+    const plasma = noteKey ? notePlasma(curve, source.color) : undefined;
+    if (plasma) this.root.add(plasma);
     this.root.add(glow, line, particles);
     const beam: Beam = {
-      target, duration, line, glow, particles, curve, agentId, runId: source.agent.run_id, requestId, peer, noteKey,
+      target, duration, line, glow, particles, curve, agentId, runId: source.agent.run_id, requestId, peer, noteKey, plasma,
       inward, created: this.clock.getElapsed(),
     };
     this.root.updateMatrixWorld(true);
@@ -972,6 +964,11 @@ export class SwarmScene {
   }
 
   private removeBeam(beam: Beam): void {
+    if (beam.plasma) {
+      this.root.remove(beam.plasma);
+      beam.plasma.geometry.dispose();
+      beam.plasma.material.dispose();
+    }
     this.root.remove(beam.glow, beam.line, beam.particles);
     beam.line.geometry.dispose();
     beam.line.material.dispose();
@@ -1041,6 +1038,7 @@ export class SwarmScene {
       if (this.pointerMoved || this.view !== 'orbit' || event.button !== 0) return;
       const target = this.pickTarget(event.clientX, event.clientY);
       if (target === 'column') this.onOpenShared();
+      else if (target && 'noteKey' in target) this.onOpenShared(target.noteKey);
       else if (target) this.onSelect(target.agent.id);
     }, { signal: this.listeners.signal });
     this.canvas.addEventListener('pointerleave', () => { this.hoverPoint = null; }, { signal: this.listeners.signal });
@@ -1067,7 +1065,7 @@ export class SwarmScene {
     }, { signal: this.listeners.signal });
   }
 
-  private pickTarget(x: number, y: number): AgentForm | 'column' | undefined {
+  private pickTarget(x: number, y: number): HitTarget | undefined {
     const rect = this.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height || x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return;
     this.pointer.set(((x - rect.left) / rect.width) * 2 - 1, 1 - ((y - rect.top) / rect.height) * 2);
@@ -1075,7 +1073,10 @@ export class SwarmScene {
     this.intersections.length = 0;
     this.raycaster.intersectObjects(this.hitTargets, false, this.intersections);
     for (const hit of this.intersections) {
-      if (hit.object.parent === this.contextColumn && this.contextColumn.visible) return 'column';
+      if (hit.object.parent === this.contextColumn && this.contextColumn.visible) {
+        const noteKey = this.shelves.pick(this.raycaster);
+        return noteKey ? { noteKey } : 'column';
+      }
       const form = this.forms.find((item) => item.body === hit.object && item.root.visible);
       if (form) return form;
     }
@@ -1114,7 +1115,7 @@ export class SwarmScene {
       const selected = form.agent.id === this.selectedId;
       const attention = form === this.hovered || form.agent.status === 'blocked' || form.agent.status === 'error';
       anchors.push({
-        id: form.agent.id, ...center, color: this.agentColor(form.agent),
+        id: form.agent.id, ...center, color: '#' + form.color.getHexString(),
         // Follow the selection scale without moving the label on each light pulse.
         radius: crystalRadius * (orbitScaleBase + selectedGrowth * form.selection) * pixels / depth,
         priority: selected ? 2 : attention ? 1 : 0,
@@ -1215,11 +1216,9 @@ export class SwarmScene {
       const orbitScale = 1 - Math.max(this.deskAmount, this.sectionAmount);
       const growth = THREE.MathUtils.lerp(0.20, selectedGrowth, orbitScale) + 0.31 * this.deskAmount;
       const scale = pulse * (orbitScaleBase + form.selection * growth + form.opening * 0.64);
-      this.palette.copy(form.color).lerp(this.energyColor.set(0xffa52e), form.selection * 0.91);
-      if (selected) this.palette.lerp(this.energyColor.set(0xffdfb6), this.deskAmount * 0.74);
-      (form.material.uniforms.uColor.value as THREE.Color).copy(this.palette);
-      (form.edges.material as THREE.LineBasicMaterial).color.copy(this.palette).lerp(this.energyColor.set(0xffffff), 0.07 + form.selection * 0.07);
-      form.halo.material.color.copy(this.palette);
+      (form.material.uniforms.uColor.value as THREE.Color).copy(form.color);
+      (form.edges.material as THREE.LineBasicMaterial).color.copy(form.color).lerp(this.energyColor.set(0xffffff), 0.035);
+      form.halo.material.color.copy(form.color);
       form.root.position.copy(form.position);
       form.root.position.y += (1 - settled) * 0.28
         + (!this.reducedMotion && active ? Math.sin(time * 0.85 + form.phase) * 0.07 : 0);
@@ -1277,8 +1276,10 @@ export class SwarmScene {
     this.hovered = this.view === 'orbit' && this.hoverPoint && !this.dragging
       ? this.pickTarget(this.hoverPoint.x, this.hoverPoint.y) : undefined;
     this.canvas.classList.toggle('orbit-target', Boolean(this.hovered));
-    if (this.hovered && this.hovered !== 'column') {
-      const edge = this.hovered.edges.material as THREE.LineBasicMaterial;
+    const hovered = this.hovered === 'column' ? undefined : this.hovered;
+    this.shelves.hoveredKey = hovered && 'noteKey' in hovered ? hovered.noteKey : undefined;
+    if (hovered && 'edges' in hovered) {
+      const edge = hovered.edges.material as THREE.LineBasicMaterial;
       edge.color.lerp(this.energyColor.set(0xffeccf), 0.38);
       edge.opacity = Math.min(1, edge.opacity + 0.20);
     }
@@ -1293,6 +1294,11 @@ export class SwarmScene {
         continue;
       }
       beam.line.visible = beam.glow.visible = beam.particles.visible = age >= 0 && this.view === 'orbit';
+      if (beam.plasma) {
+        beam.plasma.visible = beam.line.visible;
+        beam.plasma.material.uniforms.age.value = this.reducedMotion ? 0 : age;
+        beam.plasma.material.uniforms.intensity.value = Math.min(1, beam.duration - age);
+      }
       if (!beam.line.visible) continue;
       const strength = 1 - age / beam.duration;
       const web = beam.target === 'web';

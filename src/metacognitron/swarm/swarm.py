@@ -544,6 +544,7 @@ class Swarm:
             parent=parent,
             root_run_id=coordinator["root_run_id"] if coordinator else run_id,
             run_options=options,
+            model=None,
             activity="Starting task",
             run_corrections=[
                 *(coordinator["run_corrections"] if coordinator else []),
@@ -996,6 +997,7 @@ class Swarm:
         expenses = self.ledger.summary(agent_id=agent["id"])
         return {
             **agent,
+            "last_reply_model": agent.get("model"),
             "model": self.agent_model(agent),
             "cost_usd": expenses["total_usd"],
             "unpriced_calls": expenses["unpriced_calls"],

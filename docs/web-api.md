@@ -17,6 +17,7 @@ All routes use the same origin. The local server binds to loopback.
     "max_cost_usd": "2"
   },
   "agents": [{"id":"agent-id","name":"Atlas","role":"Builder","status":"idle",
+    "model":"openai/gpt-6.1-sol","last_reply_model":null,
     "task":"","result":"","error":null,"context_tokens":0,"context_limit":24000,
     "calls":0,"cost_usd":"0.000000","unpriced_calls":0,"messages":[],"activity":"Ready"}],
   "missions": [],
@@ -29,6 +30,10 @@ All routes use the same origin. The local server binds to loopback.
   "limits": {"max_agents":8,"swarm_budget_usd":"10.00"}
 }
 ```
+
+Each agent has a configured `model`. Its `last_reply_model` identifies the model
+that returned the latest reply in this run. The value is `null` before the first
+reply. For Auto Code, the two model IDs can differ.
 
 Agent states: `idle`, `thinking`, `reading`, `writing`, `running`, `editing_context`,
 `sharing`, `paused`, `completed`, `cancelled`, `error`, `blocked`.

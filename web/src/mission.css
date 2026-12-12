@@ -129,8 +129,17 @@
 .brief-head, .now { display: flex; align-items: center; gap: 8px; }
 .brief-head { align-items: flex-start; justify-content: space-between; padding-bottom: 2.3vh; }
 .brief-head h2 { margin: 0; color: #fffaf4; font-size: clamp(28px,2.55vw,44px); line-height: 1.16; letter-spacing: .04em; }
-.agent-title span { margin-right: 4px; text-shadow: 0 0 14px #e3934266; }
+.agent-title span { margin-right: 4px; text-shadow: 0 0 14px color-mix(in srgb, currentColor 45%, transparent); }
 .agent-role { margin-top: 6px; color: #c4c9cf; font-size: clamp(16px,1.34vw,22px); }
+.agent-model { font-size: .94em; color: color-mix(in srgb, var(--model-color) 75%, white); }
+.shared-item[aria-current=true] {
+  border: 1px solid #ffc66b85; background: #ffb6440d; padding: 14px; outline: none;
+  box-shadow: inset 3px 0 var(--gold);
+}
+.shared-item-head { flex-wrap: wrap; }
+.shared-item .shared-owner { font-size: .9em; color: #c4c9cf; }
+.shared-item[aria-current=true] .shared-key { color: var(--gold); font-size: 1.12em; }
+.shared-item[aria-current=true] .shared-text { max-height: none; color: #f2f6fa; font-size: 1em; }
 .brief-head .instrument, .now .instrument { background: none; box-shadow: none; border: 0; color: #c0c3c7; }
 .now .instrument { min-width: 30px; height: 28px; }
 .brief .instrument:hover,.brief-head .instrument:hover { color: var(--gold); }

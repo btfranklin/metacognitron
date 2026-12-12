@@ -11,6 +11,7 @@ import { History } from './history';
 import { Summaries, citations } from './summaries';
 import { activity, agentMission, belongs, collaboration, describe, journal, members, needsHelp, progress, row, running, short, workingNotes } from './mission';
 import './mission.css';
+import { displayModel } from './agent-appearance';
 import { publishedNote } from './shared-shelves';
 import type { MutationRecord, Resolution } from './mutations';
 import type { Agent, AgentContext, AgentStatus, ExpensesResponse, SharedEntry, SwarmEvent, SwarmState } from './types';
@@ -50,6 +51,7 @@ const summaries = new Summaries(render);
 function mission() { return state?.missions?.find(m => m.id === missionId); }
 
 let currentTab = 'agent';
+let selectedNoteKey: string | undefined;
 let inspectorPreference: boolean | undefined;
 const contextCache = new Map<string, { runId: Agent["run_id"]; context: AgentContext }>();
 let expensesCache: ExpensesResponse | null = null;
@@ -57,7 +59,10 @@ let eventSource: EventSource | null = null;
 let lastEventId = 0;
 let scene: SwarmScene;
 const canvas = $('#scene') as HTMLCanvasElement;
-scene = new SwarmScene(canvas, selectAgent, () => $('.column-readout:not([hidden])')?.click(), syncRotationControl);
+scene = new SwarmScene(canvas, selectAgent, (key) => {
+  if (key) showWorkbenchView('shared', key);
+  else $('.column-readout:not([hidden])')?.click();
+}, syncRotationControl);
 const evidence = new EvidenceView(scene, $('#evidence-orbit'), $('#evidence-focus'), $('.scene-panel'));
 syncRotationControl(scene.isAutoRotating());
 
@@ -177,7 +182,7 @@ function connectEvents(): void {
           if (existing?.revision !== note.revision) {
             state.shared = [...state.shared.filter((entry) => entry.key !== note.key), note]
               .sort((left, right) => left.key < right.key ? -1 : left.key > right.key ? 1 : 0);
-            scene.updateSharedNotes(state.shared, boardRuns);
+            scene.updateSharedNotes(state.shared, boardRuns.size ? boardRuns : undefined);
           }
           if (!mission() || belongs(event, mission())) scene.notePublished(note, event.id);
         }
@@ -233,7 +238,7 @@ function render(): void {
   scene.updateAgents(agents);
   scene.setSelected(selectedId);
   boardRuns = new Set(agents.flatMap(a => a.run_id ? [a.run_id] : []));
-  scene.updateSharedNotes(state.shared, boardRuns);
+  scene.updateSharedNotes(state.shared, boardRuns.size ? boardRuns : undefined);
   const events = state.events.filter(e => current ? belongs(e,current) : !missions.length);
   timeline = [...events].sort((a,b)=>b.id-a.id);
   names = new Map(state.agents.map(a=>[a.id,a.name]));
@@ -309,14 +314,21 @@ function selectAgent(id: string): void {
   if (window.matchMedia('(max-width: 1050px)').matches) $('#agent-inspector').scrollIntoView({block:'nearest'});
 }
 
-function showWorkbenchView(view: string): void {
+function showWorkbenchView(view: string, sharedKey?: string): void {
   exitHistory();
   evidence.setView('orbit');
   showInspector(true);
   currentTab = view === 'agents' ? 'agent' : view;
+  selectedNoteKey = view === 'shared' ? sharedKey : undefined;
   renderInspector();
   if (view === 'costs') void loadExpenses();
   syncWorkbenchNavigation();
+  const note = $('#inspector .shared-item[aria-current="true"]');
+  if (view === 'shared') {
+    $('#inspector').scrollTop = 0;
+    if (window.matchMedia('(max-width: 1050px)').matches) $('#agent-inspector').scrollIntoView({ block: 'start' });
+  }
+  (note || $('#inspector button'))?.focus({ preventScroll: Boolean(note) });
 }
 
 function syncWorkbenchNavigation(): void {
@@ -331,6 +343,8 @@ let inspectorMarkup = '';
 
 function renderInspector(): void {
   const inspector = $('#inspector');
+  if (currentTab !== 'shared') selectedNoteKey = undefined;
+  scene.selectSharedNote(selectedNoteKey);
   const agent = selectedAgent();
   const key = currentTab === 'agent' ? `agent:${agent?.id ?? ''}:${agent?.run_id ?? ''}` : currentTab;
   let body = '';
@@ -377,6 +391,8 @@ function renderAgent(agent: Agent): string {
   const canResume = agent.status === 'paused';
   const canCancel = canPause || canResume || agent.status === 'blocked';
   const run = agent.run_options;
+  const model = displayModel(agent);
+  const modelTitle = agent.model !== model ? `Last reply via Auto Code · ${model}` : model;
   const runEvents = timeline.filter(e=>e.agent_id===agent.id && e.payload.run_id===agent.run_id);
   const update = summaries.state?.summary?.agent_updates?.find(a=>a.agent_id===agent.id);
   const now = agent.status === 'completed' ? short(agent.result,190) || 'Finished' :
@@ -403,7 +419,8 @@ function renderAgent(agent: Agent): string {
   return `
     <div class="brief-head">
       <div><h2 class="agent-title"><span aria-hidden="true" style="color:${scene.agentColor(agent)}">◇</span> ${name}</h2>
-      <div class="agent-role">${escapeHtml(agent.role)}</div></div>
+      <div class="agent-role">${escapeHtml(agent.role)}${model ? ` · <span class="agent-model"
+        title="${escapeHtml(modelTitle)}" style="--model-color:${scene.agentColor(agent)}">${escapeHtml(model.split('/').pop())}</span>` : ''}</div></div>
       <button class="instrument" data-action="close-inspector" aria-label="Close agent details">${icon('close')}</button>
     </div>
     <section class="brief"><div class="now"><h3>${heading}</h3>
@@ -417,7 +434,7 @@ function renderAgent(agent: Agent): string {
     ${collaboration(agent,timeline,names)}
     <details class="inspect-fold technical">
       <summary>Details</summary>
-      <div class="agent-state" style="--status-color:${color}"><i class="status-led"></i>${prettyState(agent.status)} · ${escapeHtml(agent.model)}</div>
+      <div class="agent-state" style="--status-color:${color}"><i class="status-led"></i>${prettyState(agent.status)}</div>
       ${agent.run_id ? `
         <dl class="agent-readouts">
           <div class="context-readout">
@@ -468,13 +485,27 @@ function renderAgent(agent: Agent): string {
     </div>`;
 }
 function renderShared(): string {
-  const entries = state?.shared ?? [];
+  const entries = [...(state?.shared ?? [])];
+  const index = entries.findIndex(note => note.key === selectedNoteKey);
+  if (index > 0) entries.unshift(...entries.splice(index, 1));
   return `<button class="button small" data-action="add-shared">${icon('plus')} Add note</button>
     ${entries.length ? `<div class="shared-list" style="margin-top:13px">${entries.map((entry) => renderSharedEntry(entry)).join('')}</div>` : ''}`;
 }
 function renderSharedEntry(entry: SharedEntry): string {
   const owner = state?.agents.find((agent) => agent.id === entry.owner)?.name ?? (entry.owner === 'user' ? 'User' : 'Agent unavailable');
-  return `<article class="shared-item" tabindex="-1" data-focus-key="shared:${escapeHtml(entry.key)}" data-shared-key="${escapeHtml(entry.key)}"><div class="shared-item-head"><strong class="shared-key">${escapeHtml(entry.key)}</strong><span class="shared-owner">rev ${entry.revision} · ${escapeHtml(owner)}</span></div><div class="shared-text">${escapeHtml(entry.text)}</div><div class="shared-actions"><button class="button secondary small" data-action="edit-shared" data-key="${escapeHtml(entry.key)}">${icon('edit')} Edit</button></div></article>`;
+  const key = escapeHtml(entry.key);
+  const title = entry.key.replace(/-[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i, '');
+  return `<article class="shared-item" aria-current="${entry.key === selectedNoteKey}" tabindex="-1"
+    data-focus-key="shared:${key}" data-shared-key="${key}">
+    <div class="shared-item-head">
+      <strong class="shared-key" title="${key}">${escapeHtml(title || entry.key)}</strong>
+      <span class="shared-owner">rev ${entry.revision} · ${escapeHtml(owner)}</span>
+    </div>
+    <div class="shared-text">${escapeHtml(entry.text)}</div>
+    <div class="shared-actions">
+      <button class="button secondary small" data-action="edit-shared" data-key="${key}">${icon('edit')} Edit</button>
+    </div>
+  </article>`;
 }
 function renderCosts(): string {
   const summary = state?.expenses;
@@ -753,8 +784,7 @@ function openSharedEditor(entry?: SharedEntry): void {
       body: JSON.stringify({ key, text, revision }),
     });
     await loadState();
-    currentTab = 'shared';
-    renderInspector();
+    showWorkbenchView('shared', key);
   });
 }
 
@@ -810,12 +840,7 @@ root.addEventListener('click', (event) => {
     return;
   }
   if (target.dataset.view) {
-    showWorkbenchView(target.dataset.view);
-    const sharedKey = target.dataset.sharedKey;
-    const note = sharedKey && Array.from(document.querySelectorAll<HTMLElement>('.shared-item'))
-      .find((entry) => entry.dataset.sharedKey === sharedKey);
-    if (note) note.scrollIntoView({ block: 'nearest' });
-    (note || $('#inspector button') || target).focus({ preventScroll: Boolean(note) });
+    showWorkbenchView(target.dataset.view, target.dataset.sharedKey);
     return;
   }
   if (target.dataset.control) {

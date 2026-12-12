@@ -84,9 +84,18 @@ The rotation control stops the view. It does not pause an agent.
 
 Select an agent or its label to see its current action, working context, and
 recent messages to the team. Select a change to inspect the saved text.
-Open **Details** for the task, result, model, costs, full context, and artifacts.
-Select **Shared notes** at the center of the turntable to open the full project
-board. The column highlights notes from the selected mission and dims other notes.
+The crystal shape shows the role. The color shows the model family. For example,
+OpenAI models use green, Google models use blue, and Anthropic models use coral.
+A lighter shade indicates a higher model tier within that family. The gold ring
+shows your selection. The model name appears next to the role. For Auto Code,
+the name and color show the last model that replied, if available.
+Open **Details** for the task, result, costs, full context, and artifacts.
+
+Each object in the center column represents one saved note. A stream of light
+connects the agent to the note when the server confirms a new note or an edit.
+Select an object to highlight it and read the full note. The panel shows new
+revisions as they arrive. The column dims notes from other missions. You can
+still select them. Select **Shared notes** to open the full project board.
 
 The **Mission journal** shows up to three recent changes. Select an entry to
 inspect its record. **History** includes earlier assignments. Select a mission

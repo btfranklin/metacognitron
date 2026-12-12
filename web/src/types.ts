@@ -6,6 +6,7 @@ export interface TaskOptions { default_model: string; models: TaskModel[]; max_c
 export interface Agent {
   root_run_id?: string | null; root_task?: string | null; parent?: string | null;
   run_options?: RunOptions;
+  last_reply_model?: string | null;
   id: string; run_id?: string | null; name: string; role: string; model?: string; status: AgentStatus; task: string; result: string;
   error: string | null; context_tokens: number; context_limit: number; calls: number;
   cost_usd: string; unpriced_calls: number; messages: AgentMessage[]; activity: string;

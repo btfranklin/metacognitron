@@ -1,7 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { type ShaderMaterial, Texture, Vector3 } from 'three';
+import { Raycaster, type ShaderMaterial, Texture, Vector3 } from 'three';
+import { displayModel, modelColor, shapeForAgent } from '../src/agent-appearance';
 import { observatoryFloor } from '../src/optics';
 import { resolvePaneTop } from '../src/orbit-readout-placement';
 import type { SharedEntry, SwarmEvent } from '../src/types';
@@ -56,7 +57,26 @@ async function emit(page: Page, id: number, kind: string, payload: SwarmEvent['p
   }, event);
 }
 
-test('saved notes fill the shelves and a publication outside capacity gets a shelf', () => {
+test('the role determines the shape independently of name, selection and model', () => {
+  const reviewer = shapeForAgent({ role: 'Reviewer', name: 'Review' });
+  expect(shapeForAgent({ role: 'Worker', name: 'Simulation reviewer' })).toBe(reviewer);
+  expect(shapeForAgent({ role: 'Reviewer', name: 'Builder' })).toBe(reviewer);
+  expect(shapeForAgent({ role: 'Coordinator', name: 'Review' })).not.toBe(reviewer);
+  expect(shapeForAgent({ role: 'Worker', name: 'One' })).toBe(shapeForAgent({ role: 'Worker', name: 'Two' }));
+});
+
+test('the palette follows the model family across routes and dated releases', () => {
+  const sol = modelColor('openai/gpt-6.2-sol');
+  expect(sol).toBe(modelColor('gpt-6.2-sol'));
+  expect(sol).toBe(modelColor('openrouter/openai/gpt-6.2-sol-20261211'));
+  expect(sol).not.toBe(modelColor('openai/gpt-6.3-astra'));
+  expect(sol).not.toBe(modelColor('google/gemini-4-neon'));
+  const routed = { model: 'openrouter/auto-code', last_reply_model: 'google/gemini-4-neon' };
+  expect(displayModel(routed)).toBe(routed.last_reply_model);
+  expect(displayModel({ ...routed, model: 'openai/gpt-6.2-sol' })).toBe('openai/gpt-6.2-sol');
+});
+
+test('each note has its own click target even on a large board', () => {
   const shelves = new SharedShelves(new Texture());
   const visible = () => shelves.group.children.filter((shelf) => shelf.visible).length;
   const notes = Array.from({ length: 9 }, (_, index) => ({ key: `note-${index}`, text: 'A finding', owner: 'user', revision: 1 }));
@@ -66,8 +86,14 @@ test('saved notes fill the shelves and a publication outside capacity gets a she
   expect(visible()).toBe(3);
   expect(shelves.currentWrite(0)).toBeUndefined();
   shelves.updateNotes(notes);
-  expect(visible()).toBe(7);
-  expect(shelves.projectKey(notes[8].key, point)).toBe(false);
+  expect(visible()).toBe(9);
+  const ray = new Raycaster();
+  shelves.group.updateMatrixWorld();
+  for (const note of notes) {
+    expect(shelves.projectKey(note.key, point)).toBe(true);
+    ray.set(point.clone().setZ(2), new Vector3(0, 0, -1));
+    expect(shelves.pick(ray)).toBe(note.key);
+  }
   shelves.publish(notes[8], 1, 12);
   expect(shelves.projectKey(notes[8].key, point)).toBe(true);
   expect(shelves.currentWrite(2)?.note).toEqual(notes[8]);
@@ -75,7 +101,10 @@ test('saved notes fill the shelves and a publication outside capacity gets a she
   expect(shelves.render(2, 1, true)).toBe(0.60);
   expect(shelves.render(6, 1, false)).toBe(0);
   expect(shelves.currentWrite(6)).toBeUndefined();
-  expect(visible()).toBe(7);
+  expect(visible()).toBe(9);
+  shelves.updateNotes(notes.slice(0, 2));
+  expect(shelves.projectKey(notes[8].key, point)).toBe(false);
+  expect(visible()).toBe(2);
 });
 
 test('the reflector uses the context footing and confirmed write energy', () => {
@@ -175,11 +204,15 @@ test('the turntable rotates agents horizontally around the fixed context column'
   expect(diagonal.agent.y).toBeCloseTo(horizontal.agent.y, 1);
 });
 
-test('the 3D column and its button open the same published note', async ({ page }) => {
+test('the column button opens the latest confirmed write and ignores stale revisions', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const earlier = { key: 'scope', text: 'Keep the protected request.', owner: 'user', revision: 1 };
   const note = { key: 'result', text: 'The parser accepted the retained example.', owner: 'agent', revision: 2, run_id: 'run' };
-  await openWorkbench(page, false, { ...state, shared: [earlier] });
+  const errors: string[] = [];
+  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  const lead = { ...state.agents[0], model: 'openai/gpt-6.2-sol', role: 'Coordinator' };
+  await openWorkbench(page, false, { ...state, agents: [lead], shared: [earlier] });
+  await expect(page.locator('.agent-role')).toHaveText('Coordinator · gpt-6.2-sol');
   const column = page.getByRole('button', { name: 'Inspect shared context' });
   await expect(column).toContainText('Shared notes · 1');
   const canvas = page.locator('#scene');
@@ -199,11 +232,34 @@ test('the 3D column and its button open the same published note', async ({ page 
   await emit(page, 17, 'tool.completed', { tool: 'publish_context', result: JSON.stringify(note), run_id: 'run' });
   await expect(column).toHaveAttribute('data-shared-key', 'result');
   const article = page.getByRole('article').filter({ hasText: note.text });
+  await column.press('Enter');
+  await expect(article).toBeFocused();
+  expect(errors).toEqual([]);
+});
+
+test('a click on a physical note opens that note and follows its revision', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const earlier = { key: 'scope', text: 'Keep the protected request.', owner: 'user', revision: 1 };
+  const note = { key: 'result', text: 'Test result', owner: 'agent', revision: 2, run_id: 'run' };
+  await openWorkbench(page, false, { ...state, shared: [note, earlier] });
+  const canvas = page.locator('#scene');
+  await expect(page.locator('.column-readout')).toBeVisible();
+  const box = (await canvas.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  // Pick the dim, unrelated note first. The upper note belongs to this mission.
+  await page.mouse.click(x, y + box.height * 0.105);
+  const active = page.locator('.shared-item[aria-current=true]');
+  await expect(active).toContainText(earlier.text);
+  await expect(active).toBeFocused();
+  await page.mouse.click(x, y - box.height * 0.095);
+  await expect(active).toHaveCount(0);
+  await expect(page.locator('.shared-item')).toHaveCount(2);
   await page.mouse.click(x, y);
-  await expect(article).toBeFocused();
-  await page.getByRole('button', { name: 'Back to agent' }).click();
-  await column.click();
-  await expect(article).toBeFocused();
+  await expect(active).toContainText(note.text);
+  await emit(page, 18, 'shared.write', { entry: { ...note, revision: 3, text: 'Updated result' }, run_id: 'run' });
+  await expect(active).toContainText('Updated result');
+  await expect(active).toContainText('rev 3');
 });
 
 test('the orbit shows live transfers between the recorded runs and opens the full message', async ({ page }) => {

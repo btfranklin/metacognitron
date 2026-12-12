@@ -64,6 +64,10 @@ For a named model, route, or price correction, read the affected catalog and rat
   and affected tests. Preserve direct-key preference and stable model IDs for
   existing workers. Retain a retired rate when existing records, checkpoints, or
   ledger recovery still need it.
+- Update the [Orbit palette](../../../web/src/agent-appearance.ts) when the model list changes.
+  Keep one hue per model family across direct and OpenRouter routes. Give each
+  model a distinct shade. Use lighter shades for the higher tiers. Check that
+  each current catalog ID has a color and that selection preserves it.
 - Check local overrides for retired IDs. Update stale sample or project-default
   values when the refresh calls for it. Preserve intentional overrides and
   credentials. Keep local configuration, run data, and expense records out of Git.

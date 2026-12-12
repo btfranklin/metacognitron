@@ -160,19 +160,27 @@ outcome stays available for inspection after reload. The same unresolved request
 run again. A distinct request can proceed. The user can inspect server state and mark
 an outcome checked; this removes the local block without sending the request again.
 
-The browser reads real state and SSE events. It shows polygonal agent forms, light points
-inside a transparent, lit column, and links for shared notes, peer transfers, and web results.
-The browser groups agents by root run ID. The journal uses recorded events.
-The optional summary service has its own expense ledger and no agent tools.
-Builders use blue shards. Researchers and coordinators use teal octahedrons.
-Reviewers and writers use purple dodecahedrons. Testers use green tetrahedrons.
-Designers use pink triangular prisms. Gold identifies the selected agent.
-Custom roles use a stable choice from these forms. Role matching ignores letter case and
-outer spaces. Each form has translucent facets, lit edges, and a soft, round core light.
+The browser reads real state and SSE events. It groups agents by root run ID.
+The journal uses recorded events. The optional summary service has its own
+expense ledger and no agent tools.
+
+`web/src/agent-appearance.ts` maps roles to shapes and models to colors.
+Coordinators use octahedrons, builders use shards, and researchers use icosahedrons.
+Reviewers use dodecahedrons, testers use tetrahedrons, and designers and writers
+use prisms. For a generic worker, the browser checks the job title for a known role.
+Other agents use cubes. The model family determines the hue, even through OpenRouter.
+The shade indicates the relative tier in the current palette. The gold selection
+ring preserves the model color.
+
+Each form has translucent facets, lit edges, and a soft, round core light.
 The core has a slow pulse. The label shows the agent name and activity.
 Links start at the core. Each frame updates the link positions as agents move. The column stays at the
 center while the agents rotate around it.
 The column has a transparent light shell, bright end rings, and moving light bands.
+Each saved note has its own 3D object. The note key connects that object to its
+inspector and to the stream from the agent. A confirmed `shared.write` event
+starts the stream. The browser updates the endpoints when the view rotates
+or the note layout changes. Loading a saved board does not replay writes.
 The view rotates slowly by default. Its stop and start control preserves the user's choice
 during agent updates, zoom, and camera reset. Reduced motion starts with rotation stopped.
 The user can still start rotation with the control.

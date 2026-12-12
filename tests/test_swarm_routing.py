@@ -50,6 +50,43 @@ async def test_search_uses_only_supported_fixed_routes(tmp_path):
         await routes.close()
 
 
+async def test_auto_code_reports_the_last_reply_model_for_this_run_only(tmp_path):
+    model = "google/gemini-4-hydrogen"
+    settings = Settings(
+        tmp_path,
+        tmp_path / "state",
+        openrouter_key="key",
+        routing_policy="auto-code",
+        candidates=(model,),
+    )
+    swarm = create_app(settings).state.swarm
+
+    def respond(request):
+        return httpx.Response(
+            200,
+            json={
+                "model": model,
+                "id": "receipt",
+                "usage": {"prompt_tokens": 32, "completion_tokens": 4, "cost": 0.00013},
+                "choices": [{"message": {"content": "Ready."}, "finish_reason": "stop"}],
+            },
+        )
+
+    await swarm.provider.client.aclose()
+    swarm.provider.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    try:
+        agent = swarm.create_agent("Task lead", "Coordinator")
+        for task in ("First task", "New assignment"):
+            swarm.start_task(agent["id"], task)
+            assert swarm.state()["agents"][0]["last_reply_model"] is None
+            await swarm.jobs[agent["id"]]
+            summary = swarm.state()["agents"][0]
+            assert summary["model"] == "openrouter/auto-code"
+            assert summary["last_reply_model"] == model
+    finally:
+        await swarm.provider.close()
+
+
 async def test_service_dispatches_only_the_configured_model(tmp_path):
     settings = Settings(
         tmp_path, tmp_path / "state", openrouter_key="key", model="google/gemini-4-hydrogen"
