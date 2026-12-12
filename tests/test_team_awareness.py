@@ -134,6 +134,7 @@ async def test_idle_peer_observation_survives_assignment(tmp_path):
         "task": "Inspect one module",
         "run_id": coordinator["run_id"],
         "target_run_id": peer["run_id"],
+        "root_run_id": coordinator["root_run_id"],
     }
     finish_coordinator.set()
     await asyncio.wait_for(swarm.jobs[coordinator["id"]], 5)

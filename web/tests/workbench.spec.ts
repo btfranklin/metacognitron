@@ -6,10 +6,12 @@ import { fileURLToPath } from 'node:url';
 const projectRoot = fileURLToPath(new URL('../..', import.meta.url));
 const python = execFileSync('pdm', ['info', '--python'], { cwd: projectRoot, encoding: 'utf8' }).trim();
 
-const test = base.extend<{ server: string; emptyWorkbench: boolean }>({
+const test = base.extend<{ server: string; emptyWorkbench: boolean; reader: boolean }>({
   emptyWorkbench: [false, { option: true }],
-  server: async ({ request, emptyWorkbench }, use) => {
+  reader: [false, { option: true }],
+  server: async ({ request, emptyWorkbench, reader }, use) => {
     const args = ['-u', 'web/tests/server.py'];
+    if (reader) args.push('--reader');
     if (emptyWorkbench) args.push('--empty');
     const child = spawn(python, args, {
       cwd: projectRoot,
@@ -58,6 +60,7 @@ test.describe('empty workbench', () => {
     await dialog.getByLabel('Role', { exact: true }).fill('Researcher');
     await dialog.getByRole('button', { name: 'Create agent', exact: true }).click();
     await expect(launch).toBeHidden();
+    await page.getByRole('button', { name: 'Team', exact: true }).click();
     await expect(page.getByRole('option', { name: /Iris/ })).toHaveAttribute('aria-selected', 'true');
     await expect(inspector.getByRole('heading', { name: 'Iris', exact: true })).toBeVisible();
   });
@@ -69,6 +72,7 @@ test('artifact pages use server cursors and preserve astral characters once', as
     if (request.url().includes('/artifacts/')) offsets.push(Number(new URL(request.url()).searchParams.get('offset')));
   });
   await page.goto(server);
+  await page.locator('.technical > summary').click();
   await page.getByRole('button', { name: 'Load context' }).click();
   const context = page.locator('#context-fold');
   await expect(context).toHaveAttribute('open', '');
@@ -101,7 +105,8 @@ test('a dropped response is retained across reload and permits a distinct reques
     else await route.fulfill({ response });
   });
   async function create(name: string): Promise<void> {
-    await page.getByRole('button', { name: 'Create agent', exact: true }).click();
+    await page.getByRole('button', { name: 'Team', exact: true }).click();
+    await page.locator('#team-menu').getByRole('button', { name: 'New agent' }).click();
     await page.getByLabel('Name', { exact: true }).fill(name);
     await page.getByLabel('Role', { exact: true }).fill('Reviewer');
     await page.getByRole('dialog').getByRole('button', { name: 'Create agent', exact: true }).click();
@@ -118,6 +123,7 @@ test('a dropped response is retained across reload and permits a distinct reques
   await create('Sage');
   await expect(page.getByRole('dialog')).not.toBeVisible();
   expect(submitted).toBe(2);
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'Action outcomes' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog).toContainText('POST /api/agents\n{"name":"Cora","role":"Reviewer"}');
@@ -129,6 +135,7 @@ test('a dropped response is retained across reload and permits a distinct reques
   await page.getByRole('checkbox').check();
   await page.getByRole('button', { name: 'Save outcome' }).click();
   await page.reload();
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'Action outcomes' }).click();
   await expect(page.getByRole('dialog')).toContainText('completed');
   await expect(page.locator('[data-resolve]')).toHaveCount(0);
@@ -140,8 +147,9 @@ test('a dropped response is retained across reload and permits a distinct reques
 test('an open disclosure stays open through a real state event', async ({ page, server, request }) => {
   await page.goto(server);
   await expect(page.locator('#connection-text')).toHaveText('Live');
+  await page.locator('.technical > summary').click();
   await page.getByText('Task', { exact: true }).click();
-  const fold = page.locator('details').filter({ has: page.locator('summary', { hasText: /^Task$/ }) });
+  const fold = page.locator('.technical details').filter({ has: page.locator('summary', { hasText: /^Task$/ }) });
   await expect(fold).toHaveAttribute('open', '');
   await request.post(`${server}/api/agents`, { data: { name: 'Sage', role: 'Researcher' } });
   await expect(page.locator('#agent-count')).toHaveText('2');
@@ -171,6 +179,7 @@ for (const saved of ['["create-agent"]', '{"interrupted":']) {
     await page.goto(server);
     await page.evaluate((raw) => localStorage.setItem('metacognitron.unknown-actions', raw), saved);
     await page.reload();
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await page.getByRole('button', { name: 'Action outcomes' }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toContainText(saved);
@@ -178,12 +187,14 @@ for (const saved of ['["create-agent"]', '{"interrupted":']) {
     await page.getByRole('checkbox').check();
     await page.getByRole('button', { name: 'Save inspected outcomes' }).click();
     await page.reload();
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
     await page.getByRole('button', { name: 'Action outcomes' }).click();
     await dialog.getByText(/^Inspected saved records/).click();
     await expect(dialog).toContainText(saved);
     await expect(dialog).toContainText('Atlas was created');
     await page.getByRole('button', { name: 'Close dialog' }).click();
-    await page.getByRole('button', { name: 'Create agent', exact: true }).click();
+    await page.getByRole('button', { name: 'Team', exact: true }).click();
+    await page.locator('#team-menu').getByRole('button', { name: 'New agent' }).click();
     await page.getByLabel('Name', { exact: true }).fill('Sage');
     await page.getByLabel('Role', { exact: true }).fill('Researcher');
     await dialog.getByRole('button', { name: 'Create agent', exact: true }).click();
@@ -258,4 +269,31 @@ test('the task form sends the chosen model, hosted search, and lower run limits'
     web_search: true, max_calls: 6, max_cost_usd: '0.75',
   });
   await expect(form).toBeHidden();
+});
+
+test.describe('offline mission', () => {
+  test.use({ reader: true });
+  test('a live run links a context change to a real file and the following request', async ({ page, server, request }) => {
+    await page.emulateMedia({ reducedMotion:'reduce' });
+    await page.goto(server);
+    await expect(page.locator('#connection-text')).toHaveText('Live');
+    const { agents } = await (await request.get(`${server}/api/state`)).json();
+    const started = await request.post(`${server}/api/agents/${agents[0].id}/task`, {
+      data: { text:'Check the collision rule' },
+    });
+    expect(started.ok()).toBeTruthy();
+    await expect(page.locator('#progress')).toHaveText('Checked the rule.');
+    await expect(page.locator('#journal')).toContainText('rules.txt');
+    await page.locator('.context-change').click();
+    const detail = page.getByRole('dialog');
+    await expect(detail).toContainText('Touching a wall ends the game.');
+    await expect(detail.getByRole('button',{name:/Included in request/})).toBeVisible();
+    await detail.getByRole('button',{name:/Source/}).click();
+    await expect(detail).toContainText('1: Touching a wall ends the game.');
+    await page.keyboard.press('Escape');
+    await page.reload();
+    await page.locator('.context-change').click();
+    await detail.getByRole('button',{name:/Included in request/}).click();
+    await expect(detail).toContainText('Touching a wall ends the game.');
+  });
 });

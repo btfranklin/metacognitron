@@ -6,7 +6,11 @@ import { EvidenceView } from './evidence';
 import { SwarmScene } from './scene';
 import { openArtifactDialog } from './artifact-dialog';
 import { MutationJournal, UnknownOutcomeError } from './mutations';
-import { peerTransfer, peerTransferColors } from './peer-transfer';
+import { shell } from './shell';
+import { History } from './history';
+import { Summaries, citations } from './summaries';
+import { activity, agentMission, belongs, collaboration, describe, journal, members, needsHelp, progress, row, running, short, workingNotes } from './mission';
+import './mission.css';
 import { publishedNote } from './shared-shelves';
 import type { MutationRecord, Resolution } from './mutations';
 import type { Agent, AgentContext, AgentStatus, ExpensesResponse, SharedEntry, SwarmEvent, SwarmState } from './types';
@@ -29,83 +33,28 @@ const money = (value: string | number | undefined): string => {
 const root = $('#app');
 const mutations = new MutationJournal();
 
-root.innerHTML = `
-<div class="app-shell">
-  <nav class="edge-nav" aria-label="Workbench navigation">
-    <img class="brand-mark" src="/favicon.svg" width="36" height="36" alt="" />
-    <div class="nav-bank">
-      <button class="nav-action" data-view="agents" aria-label="Agents" aria-current="page" title="Agents">${icon('nodes')}</button>
-      <button class="nav-action" data-view="shared" aria-label="Shared context" title="Shared context">${icon('grid')}</button>
-      <button class="nav-action" data-view="costs" aria-label="Expenses" title="Expenses">${icon('wallet')}</button>
-    </div>
-    <span class="nav-spacer"></span>
-    <button class="nav-action" data-action="workspace" aria-label="Workspace settings" title="Workspace settings">${icon('settings')}</button>
-  </nav>
-  <main class="main-frame">
-    <header class="topbar">
-      <div class="topbar-left">
-        <div class="topbar-title">Metacognitron</div>
-      </div>
-      <div class="topbar-right">
-        <button class="button secondary small" data-action="outcomes" aria-label="Action outcomes">Outcomes</button>
-        <span class="connection" id="connection" data-ready="false">
-          <span class="connection-dot"></span>
-          <span id="connection-text">Connecting</span>
-        </span>
-        <span class="provider-state" id="provider-state" data-ready="false" aria-label="Provider status">—</span>
-      </div>
-    </header>
-    <div class="error-banner" id="error-banner" role="alert" aria-live="assertive"><span id="error-text"></span><button class="dismiss-error" data-action="dismiss-error" aria-label="Dismiss error">${icon('close')}</button></div>
-    <section class="workbench" aria-label="Agent swarm workbench">
-      <aside class="agent-rail" aria-label="Agent roster">
-        <div class="rail-head"><span class="rail-heading">Agents <span id="agent-count">0</span></span><button class="icon-button" data-action="create-agent" aria-label="Create agent" title="Create agent">${icon('plus')}</button></div>
-        <div class="agent-list" id="agent-list" role="listbox" aria-label="Select agent"></div>
-      </aside>
-      <section class="scene-panel" aria-label="Three-dimensional agent workspace">
-        <div class="scene-topline">
-          <div class="scene-controls scene-modes" role="group" aria-label="Workbench views">
-            <button class="scene-control" id="evidence-orbit" aria-label="Orbit" aria-pressed="true" title="Orbit">${icon('orbit')}<span>Orbit</span></button>
-            <button class="scene-control" id="evidence-focus" aria-pressed="false" disabled>Cross-section</button>
-          </div>
-          <div class="scene-controls scene-instruments" role="group" aria-label="Camera and inspector">
-            <button class="scene-control" data-scene="rotation" aria-label="Automatic rotation" aria-pressed="true" title="Stop rotation">${icon('pause')}</button>
-            <button class="scene-control" data-scene="zoom-out" aria-label="Zoom out" title="Zoom out">${icon('zoom-out')}</button>
-            <button class="scene-control" data-scene="reset" aria-label="Reset camera" title="Reset camera">${icon('reset')}</button>
-            <button class="scene-control" data-scene="zoom-in" aria-label="Zoom in" title="Zoom in">${icon('zoom-in')}</button>
-            <button class="scene-control" data-action="toggle-inspector" aria-controls="agent-inspector" aria-label="Agent details" aria-pressed="true" title="Agent details">${icon('inspector')}</button>
-          </div>
-        </div>
-        <canvas class="scene-canvas" id="scene" tabindex="0" aria-label="Interactive 3D scene. Drag horizontally or use Left and Right arrow keys to rotate. Shift-drag to pan. Use the wheel to zoom."></canvas>
-        <section class="scene-start" id="scene-start" aria-label="Start workbench" hidden>
-          <div class="scene-start-actions">
-            <button class="button" data-action="create-agent">${icon('plus')} New agent</button>
-            <button class="button secondary" data-action="create-team">${icon('nodes')} Create team</button>
-            <button class="button secondary" data-action="workspace">${icon('settings')} Choose workspace</button>
-          </div>
-          <p id="provider-help" hidden>Set a provider key in <code>.env</code> and restart the workbench to run a task.</p>
-        </section>
-        <div class="scene-empty" id="scene-empty" data-visible="false"><div class="scene-empty-card"><div class="scene-empty-title" id="scene-empty-title">3D view unavailable</div></div></div>
-      </section>
-      <aside class="inspector" id="agent-inspector" aria-label="Agent details and activity"><div class="inspector-content" id="inspector"></div></aside>
-    </section>
-  </main>
-  <footer class="footer-line"><span class="footer-label" id="footer-workspace">—</span></footer>
-</div>
-<dialog class="dialog" id="dialog" aria-labelledby="dialog-title"><form class="dialog-form" id="dialog-form" method="dialog"><div id="dialog-content"></div></form></dialog>
-`;
+root.innerHTML = shell;
 
 let state: SwarmState | null = null;
-let selectedId: string | null = null;
+let selectedId = localStorage.getItem('metacognitron.agent');
+let missionId = localStorage.getItem('metacognitron.mission') ?? '';
+let timeline: SwarmEvent[] = [];
+let names = new Map<string,string>();
+let boardRuns = new Set<string>();
+let summaryCosts: (ExpensesResponse & {combined_usd:string|null}) | undefined;
+const history = new History(api);
+const summaries = new Summaries(render);
+function mission() { return state?.missions?.find(m => m.id === missionId); }
+
 let currentTab = 'agent';
 let inspectorPreference: boolean | undefined;
-let inspectedTransfer: SwarmEvent | undefined;
 const contextCache = new Map<string, { runId: Agent["run_id"]; context: AgentContext }>();
 let expensesCache: ExpensesResponse | null = null;
 let eventSource: EventSource | null = null;
 let lastEventId = 0;
 let scene: SwarmScene;
 const canvas = $('#scene') as HTMLCanvasElement;
-scene = new SwarmScene(canvas, selectAgent, syncRotationControl);
+scene = new SwarmScene(canvas, selectAgent, () => $('.column-readout:not([hidden])')?.click(), syncRotationControl);
 const evidence = new EvidenceView(scene, $('#evidence-orbit'), $('#evidence-focus'), $('.scene-panel'));
 syncRotationControl(scene.isAutoRotating());
 
@@ -180,12 +129,20 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   return body as T;
 }
+// A slow HTTP snapshot can arrive after a newer stream update.
+function acceptSnapshot(next: SwarmState): boolean {
+  const latest = next.events.reduce((last, event) => Math.max(last, event.id), 0);
+  if (latest < lastEventId) return false;
+  lastEventId = latest;
+  state = next;
+  return true;
+}
+
 async function loadState(): Promise<void> {
   try {
     const next = await api<SwarmState>('/api/state');
-    state = next;
+    if (!acceptSnapshot(next)) return;
     clearError();
-    if (!state.agents.some((agent) => agent.id === selectedId)) selectedId = state.agents[0]?.id ?? null;
     if (currentTab === 'costs' && !expensesCache) void loadExpenses();
     render();
   } catch (error) {
@@ -201,10 +158,8 @@ function connectEvents(): void {
   eventSource.addEventListener('error', syncConnection);
   eventSource.addEventListener('state', (raw) => {
     try {
-      state = JSON.parse((raw as MessageEvent<string>).data) as SwarmState;
-      lastEventId = state.events.reduce((latest, event) => Math.max(latest, event.id), lastEventId);
+      if (!acceptSnapshot(JSON.parse((raw as MessageEvent<string>).data))) return;
       clearError();
-      if (!state.agents.some((agent) => agent.id === selectedId)) selectedId = state.agents[0]?.id ?? null;
       render();
     } catch { showError('The server sent an invalid state update.'); }
   });
@@ -219,14 +174,15 @@ function connectEvents(): void {
           if (existing?.revision !== note.revision) {
             state.shared = [...state.shared.filter((entry) => entry.key !== note.key), note]
               .sort((left, right) => left.key < right.key ? -1 : left.key > right.key ? 1 : 0);
-            scene.updateSharedNotes(state.shared);
+            scene.updateSharedNotes(state.shared, boardRuns);
           }
-          scene.notePublished(note, event.id);
+          if (!mission() || belongs(event, mission())) scene.notePublished(note, event.id);
         }
-        scene.consumeEvent(event);
-        evidence.update(selectedAgent(), [event], state?.agents, state?.shared.length);
+        if (!mission() || belongs(event,mission())) {
+          scene.consumeEvent(event);
+        }
         if (state && !state.events.some((item) => item.id === event.id)) state.events = [...state.events, event].slice(-150);
-        if (['workspace.read', 'workspace.write', 'shared.read', 'shared.write'].includes(event.kind)) renderInspector();
+        render();
       }
     } catch { /* Preserve the last valid state while the stream reconnects. */ }
   });
@@ -240,43 +196,106 @@ function render(): void {
   provider.title = state.provider_ready ? 'Provider ready' : 'Provider not configured';
   provider.setAttribute('aria-label', provider.title);
   $('#footer-workspace').textContent = state.workspace;
-  $('#agent-count').textContent = String(state.agents.length);
-  const noAgents = state.agents.length === 0;
+  const missions = state.missions ?? [];
+  const noAgents = !state.agents.length;
+  const idle = state.agents.some(a => !a.run_id);
+  if (!mission() && !(missionId === '' && idle && selectedAgent()?.status === 'idle')) {
+    missionId = missions[0]?.id ?? '';
+  }
+  const current = mission();
+  const agents = missions.length ? members(state,missionId) : state.agents;
+  if (!agents.some(a=>a.id===selectedId)) selectedId = agents.find(a=>a.run_id===missionId)?.id ?? agents[0]?.id ?? null;
+  if (!noAgents) {
+    localStorage.setItem('metacognitron.mission',missionId);
+    if (selectedId) localStorage.setItem('metacognitron.agent',selectedId);
+  }
+  const webglUnavailable = scene.isUnavailable();
   $('.workbench').dataset.empty = String(noAgents);
   syncInspector();
   $('#scene-start').hidden = !noAgents;
   $('#provider-help').hidden = state.provider_ready;
-  $('#agent-list').innerHTML = state.agents.length ? state.agents.map((agent) => `
-    <button class="agent-row" role="option" aria-selected="${agent.id === selectedId}" aria-current="${agent.id === selectedId}" data-agent="${escapeHtml(agent.id)}" style="--status-color:${statusColor[agent.status] ?? 'var(--color-faint)'}">
-      <span class="status-led" aria-hidden="true"></span><span><span class="agent-row-name">${escapeHtml(agent.name)}</span><span class="agent-row-role">${escapeHtml(agent.role)} · ${escapeHtml(prettyState(agent.status))}</span></span><i class="agent-row-status" aria-hidden="true"></i>
-    </button>`).join('') : '';
-  const empty = $('#scene-empty');
-  const webglUnavailable = scene.isUnavailable();
-  empty.dataset.visible = String(webglUnavailable);
+  $('#scene-empty').dataset.visible = String(webglUnavailable && !noAgents);
   $('#scene-empty-title').textContent = webglUnavailable ? '3D view unavailable' : '';
-  scene.updateAgents(state.agents);
-  scene.updateSharedNotes(state.shared);
+  scene.updateAgents(agents);
   scene.setSelected(selectedId);
-  evidence.update(selectedAgent(), state.events, state.agents, state.shared.length);
+  boardRuns = new Set(agents.flatMap(a => a.run_id ? [a.run_id] : []));
+  scene.updateSharedNotes(state.shared, boardRuns);
+  const events = state.events.filter(e => current ? belongs(e,current) : !missions.length);
+  timeline = [...events].sort((a,b)=>b.id-a.id);
+  names = new Map(state.agents.map(a=>[a.id,a.name]));
+  const colors = new Map(state.agents.map(a=>[a.id,scene.agentColor(a)]));
+  const labels = agents.map(a=>({id:a.id,name:a.name,activity:activity(a,timeline)}));
+  scene.updateLabels(labels);
+  if (webglUnavailable) replaceMarkup($('#fallback-agents'), labels.map(l=>
+    `<button data-agent="${escapeHtml(l.id)}">${escapeHtml(l.name)} · ${escapeHtml(l.activity)}</button>`).join(''));
+  evidence.update(selectedAgent(),events,agents,state.shared.length);
+  $('#agent-count').textContent = String(state.agents.length);
+  replaceMarkup($('#agent-list'),state.agents.map(a=>`<button class="agent-row" role="option"
+    aria-selected="${a.id===selectedId}" aria-current="${a.id===selectedId}" data-agent="${escapeHtml(a.id)}">
+    <i class="status-led" style="--status-color:${statusColor[a.status]}"></i><span class="agent-row-name">${escapeHtml(a.name)}
+    <span class="agent-row-role">${escapeHtml(a.role)} · ${escapeHtml(prettyState(a.status))}</span></span></button>`).join(''));
+  $('#mission').hidden = noAgents;
+  const title = current?.task || agents[0]?.task || 'Your team';
+  $('#mission-title span').textContent = short(title,90);
+  $('#mission-title').title = title;
+  const others = missions.filter(m=>m.id !== missionId && (needsHelp(m.status) || m.status === 'active'));
+  $('#alerts').textContent = others.some(m=>needsHelp(m.status)) ? 'Needs attention' : others.length ? `${others.length} more active` : '';
+  replaceMarkup($('#mission-list'),missions.map(m=>`<button data-action="mission" data-mission="${escapeHtml(m.id)}"
+    aria-current="${m.id===missionId}"><span>${escapeHtml(short(m.task,72))}</span><small>${escapeHtml(m.status)}</small></button>`).join('') +
+    (idle ? '<button data-action="mission" data-mission="">Unassigned agents</button>' : '') +
+    '<button data-action="history">Mission history ↗</button>');
+  $<HTMLButtonElement>('[data-action=summaries]').disabled = !current || !$('#history').hidden;
+  const byId = new Map(timeline.map(e=>[e.id,e]));
+  const actions = timeline.map(e=>describe(e,names,byId));
+  const rows = journal(actions);
+  if ($('#history').hidden) summaries.select(current?.id ?? '',rows[0]?.event.id ?? 0);
+  const report = summaries.state?.summary;
+  let sentence = progress(agents);
+  if (agents.some(running) && rows[0] && !agents.some(a=>needsHelp(a.status))) {
+    const { name, label, event } = rows[0];
+    const update = event.kind === 'context.edited' && event.payload.added
+      ? 'kept “' + short(event.payload.added,65) + '”'
+      : label.charAt(0).toLowerCase() + short(label.slice(1),68);
+    sentence += ' · ' + name + ' ' + update;
+  }
+  replaceMarkup($('#progress'),report ? escapeHtml(report.text)+' '+citations(report) : escapeHtml(sentence));
+  $('#journal').hidden = noAgents || !agents.some(a=>a.run_id);
+  replaceMarkup($('#journal-rows'),rows.map(e=>row(e,colors)).join('') || '<p>No recorded milestones yet.</p>');
+  history.update(names,colors,state.events);
   syncWorkbenchNavigation();
   renderInspector();
 }
+
+const rendered = new WeakMap<HTMLElement,string>();
+function replaceMarkup(target:HTMLElement, html:string) {
+  if (rendered.get(target) === html) return;
+  const focused = document.activeElement as HTMLElement;
+  const key = target.contains(focused) && (focused.dataset.eventId || focused.dataset.agent || focused.dataset.mission);
+  target.innerHTML = html;
+  rendered.set(target,html);
+  if (key) Array.from(target.querySelectorAll('button')).find(b=>
+    (b.dataset.eventId || b.dataset.agent || b.dataset.mission) === key)?.focus({preventScroll:true});
+}
+
 function selectAgent(id: string): void {
+  exitHistory();
+  const agent = state?.agents.find(a=>a.id===id);
+  if (!agent) return;
+  missionId = agentMission(agent);
   selectedId = id;
   currentTab = 'agent';
-  inspectedTransfer = undefined;
-  scene.setSelected(id);
+  showInspector(true);
   render();
+  if (window.matchMedia('(max-width: 1050px)').matches) $('#agent-inspector').scrollIntoView({block:'nearest'});
 }
-function showWorkbenchView(view: string, fromNavigation: boolean): void {
-  if (fromNavigation) {
-    evidence.setView('orbit');
-    showInspector(true);
-  }
+
+function showWorkbenchView(view: string): void {
+  exitHistory();
+  evidence.setView('orbit');
+  showInspector(true);
   currentTab = view === 'agents' ? 'agent' : view;
-  if (currentTab !== 'events') inspectedTransfer = undefined;
   renderInspector();
-  if (view === 'costs' && !expensesCache) void loadExpenses();
+  if (view === 'costs') void loadExpenses();
   syncWorkbenchNavigation();
 }
 
@@ -287,14 +306,6 @@ function syncWorkbenchNavigation(): void {
   });
 }
 
-const inspectorTabs = [['agent', 'Agent'], ['shared', 'Shared'], ['events', 'Events'], ['costs', 'Costs']] as const;
-
-function renderTabs(): string {
-  return `<div class="inspector-tabs" role="tablist" aria-label="Workspace details">
-    ${inspectorTabs.map(([id, label]) => `<button class="tab" role="tab" id="tab-${id}" aria-controls="inspector-panel"
-      aria-selected="${currentTab === id}" tabindex="${currentTab === id ? 0 : -1}" data-tab="${id}">${label}</button>`).join('')}
-  </div>`;
-}
 let inspectorKey = '';
 let inspectorMarkup = '';
 
@@ -304,11 +315,13 @@ function renderInspector(): void {
   const key = currentTab === 'agent' ? `agent:${agent?.id ?? ''}:${agent?.run_id ?? ''}` : currentTab;
   let body = '';
   if (currentTab === 'shared') body = renderShared();
-  else if (currentTab === 'events') body = renderEvents();
   else if (currentTab === 'costs') body = renderCosts();
   else if (agent) body = renderAgent(agent) + (!state?.provider_ready
     ? '<p class="provider-help">Set a provider key in <code>.env</code> and restart the workbench to run a task.</p>' : '');
-  const markup = `${renderTabs()}<div role="tabpanel" id="inspector-panel" aria-labelledby="tab-${currentTab}">${body}</div>`;
+  const markup = `<div id="inspector-panel">
+    ${currentTab === 'agent' ? '' : `<div class="brief-head"><h2>${currentTab==='shared'?'Shared notes':'Expenses'}</h2>
+      <button class="instrument" data-view="agents" aria-label="Back to agent">${icon('close')}</button></div>`}
+    ${body}</div>`;
   const samePanel = inspectorKey === key;
   if (samePanel && markup === inspectorMarkup) return;
 
@@ -319,13 +332,11 @@ function renderInspector(): void {
   const previous = document.activeElement;
   const focus = samePanel && previous instanceof HTMLElement && inspector.contains(previous) ? focusKey(previous) : '';
   const scrollTop = samePanel ? inspector.scrollTop : 0;
-  const eventScroll = samePanel ? inspector.querySelector('.event-list')?.scrollTop : undefined;
+
   const openFolds = samePanel ? new Set(Array.from(inspector.querySelectorAll<HTMLDetailsElement>('details[open]'), foldName)) : new Set<string>();
   inspector.innerHTML = markup;
   inspector.querySelectorAll<HTMLDetailsElement>('details').forEach((fold) => { fold.open = openFolds.has(foldName(fold)); });
   inspector.scrollTop = scrollTop;
-  const eventList = inspector.querySelector('.event-list');
-  if (eventList && eventScroll !== undefined) eventList.scrollTop = eventScroll;
   if (focus) {
     const preserved = Array.from(inspector.querySelectorAll<HTMLElement>('button, summary, [data-focus-key]'))
       .find((control) => focusKey(control) === focus);
@@ -346,7 +357,11 @@ function renderAgent(agent: Agent): string {
   const canResume = agent.status === 'paused';
   const canCancel = canPause || canResume || agent.status === 'blocked';
   const run = agent.run_options;
-  const activity = canPause ? agent.activity : '';
+  const runEvents = timeline.filter(e=>e.agent_id===agent.id && e.payload.run_id===agent.run_id);
+  const update = summaries.state?.summary?.agent_updates?.find(a=>a.agent_id===agent.id);
+  const now = agent.status === 'completed' ? short(agent.result,190) || 'Finished' :
+    agent.error ? short(agent.error,180) : (canPause && update ? update.text : activity(agent, timeline));
+  const heading = agent.status === 'completed' ? 'Result' : needsHelp(agent.status) ? 'Needs attention' : 'Now';
   const messages = (agent.messages ?? []).slice(-8).map((message) => `
     <article class="message-item ${message.role}">
       <div class="message-head">
@@ -366,29 +381,23 @@ function renderAgent(agent: Agent): string {
       </div>
     </details>` : '';
   return `
-    <section class="agent-console" aria-label="Controls for ${name}" style="--status-color:${color}">
-      <div class="agent-detail-head">
-        <div class="agent-title-wrap">
-          <h2 class="agent-title">${name}</h2>
-          <div class="agent-identity"><span>${escapeHtml(agent.role)}</span>${agent.model ?
-            `<span title="Model">${escapeHtml(agent.model)}</span>` : ''}</div>
-        </div>
-        <div class="agent-state"><i class="status-led" aria-hidden="true"></i><span>${escapeHtml(prettyState(agent.status))}</span></div>
-      </div>
-      ${activity ? `<p class="agent-activity">${escapeHtml(activity)}</p>` : ''}
-      <div class="agent-controls" role="group" aria-label="Task controls">
-        <button class="button" data-focus-key="task" data-action="task" data-agent-id="${agentId}"
-          ${!state?.provider_ready ? 'disabled title="Configure the model provider first"' : ''}>Assign task</button>
-        <button class="button secondary" data-focus-key="message" data-action="message" data-agent-id="${agentId}">Message</button>
-        ${canPause || canResume ? `
-          <button class="button secondary" data-focus-key="pause-resume" data-control="${canPause ? 'pause' : 'resume'}"
-            data-agent-id="${agentId}" aria-label="${canPause ? 'Pause' : 'Resume'} ${name}" title="${canPause ? 'Pause' : 'Resume'}">
-            ${icon(canPause ? 'pause' : 'play')}
-          </button>` : ''}
-        ${canCancel ? `
-          <button class="button danger" data-focus-key="cancel" data-control="cancel" data-agent-id="${agentId}"
-            aria-label="Cancel ${name}" title="Cancel">${icon('stop')}</button>` : ''}
-      </div>
+    <div class="brief-head">
+      <div><h2 class="agent-title"><span aria-hidden="true" style="color:${scene.agentColor(agent)}">◇</span> ${name}</h2>
+      <div class="agent-role">${escapeHtml(agent.role)}</div></div>
+      <button class="instrument" data-action="close-inspector" aria-label="Close agent details">${icon('close')}</button>
+    </div>
+    <section class="brief"><div class="now"><h3>${heading}</h3>
+      ${canPause || canResume ? `<button class="instrument" data-control="${canPause?'pause':'resume'}"
+        data-focus-key="pause-resume" data-agent-id="${agentId}" aria-label="${canPause?'Pause':'Resume'} ${name}">${icon(canPause?'pause':'play')}</button>` : ''}
+      ${canCancel ? `<button class="instrument" data-control="cancel" data-focus-key="cancel" data-agent-id="${agentId}" aria-label="Cancel ${name}">${icon('stop')}</button>` : ''}</div>
+      <p class="now-text">${escapeHtml(now)} ${canPause && update?citations(update):''}</p>
+      ${canPause && agent.task ? `<p class="assignment">${escapeHtml(short(agent.task,125))}</p>`:''}
+    </section>
+    ${workingNotes(runEvents)}
+    ${collaboration(agent,timeline,names)}
+    <details class="inspect-fold technical">
+      <summary>Details</summary>
+      <div class="agent-state" style="--status-color:${color}"><i class="status-led"></i>${prettyState(agent.status)} · ${escapeHtml(agent.model)}</div>
       ${agent.run_id ? `
         <dl class="agent-readouts">
           <div class="context-readout">
@@ -399,7 +408,6 @@ function renderAgent(agent: Agent): string {
           <div><dt>Calls</dt><dd>${agent.calls}${run ? ` / ${run.max_calls}` : ''}</dd></div>
           <div><dt>Cost</dt><dd>${money(agent.cost_usd)}${agent.unpriced_calls ? ` · ${agent.unpriced_calls} unpriced` : ''}</dd></div>
         </dl>` : ''}
-    </section>
     ${agent.error ? `
       <div class="data-block" role="alert" style="border-color:var(--color-red);color:var(--color-red)">
         ${escapeHtml(agent.error)}
@@ -430,7 +438,14 @@ function renderAgent(agent: Agent): string {
       <details class="inspect-fold">
         <summary>Messages · ${Math.min(agent.messages.length, 8)}</summary>
         <div class="inspect-content message-list">${messages}</div>
-      </details>` : ''}`;
+      </details>` : ''}
+    </details>
+    <div class="brief-actions">
+      ${agent.run_id ? '<button class="button" data-action="inspect" data-focus-key="inspect">Inspect evidence</button>' : ''}
+      ${!canPause && !canResume ? `<button class="button ${agent.run_id?'secondary':''}" data-focus-key="task" data-action="task" data-agent-id="${agentId}"
+        ${!state?.provider_ready ? 'disabled title="Configure the model provider first"' : ''}>Assign task</button>` : ''}
+      <button class="button secondary" data-focus-key="message" data-action="message" data-agent-id="${agentId}" aria-label="Message">Message ${name}</button>
+    </div>`;
 }
 function renderShared(): string {
   const entries = state?.shared ?? [];
@@ -441,49 +456,16 @@ function renderSharedEntry(entry: SharedEntry): string {
   const owner = state?.agents.find((agent) => agent.id === entry.owner)?.name ?? (entry.owner === 'user' ? 'User' : 'Agent unavailable');
   return `<article class="shared-item" tabindex="-1" data-focus-key="shared:${escapeHtml(entry.key)}" data-shared-key="${escapeHtml(entry.key)}"><div class="shared-item-head"><strong class="shared-key">${escapeHtml(entry.key)}</strong><span class="shared-owner">rev ${entry.revision} · ${escapeHtml(owner)}</span></div><div class="shared-text">${escapeHtml(entry.text)}</div><div class="shared-actions"><button class="button secondary small" data-action="edit-shared" data-key="${escapeHtml(entry.key)}">${icon('edit')} Edit</button></div></article>`;
 }
-function renderEvents(): string {
-  const events = (state?.events ?? []).slice(-60).reverse();
-  if (inspectedTransfer && !events.some((event) => event.id === inspectedTransfer?.id)) {
-    events.unshift(inspectedTransfer);
-  }
-  const names = new Map(state?.agents.map((agent) => [agent.id, agent.name]));
-  return `
-    ${events.length ? `<div class="event-list">${events.map((event) => {
-      const transfer = peerTransfer(event);
-      if (transfer) {
-        const sender = names.get(transfer.sender) ?? 'Agent unavailable';
-        const recipient = names.get(transfer.recipient) ?? 'Agent unavailable';
-        return `<article class="event-item" style="--event-tone:#${peerTransferColors[transfer.kind].toString(16)}">
-          <div class="event-meta"><span class="event-kind">${transfer.kind}</span><time>${timeLabel(event.time)}</time></div>
-          <details class="inspect-fold" data-fold-key="event-${event.id}">
-            <summary>${escapeHtml(sender)} → ${escapeHtml(recipient)}</summary>
-            <div class="inspect-content">${escapeHtml(transfer.text)}</div>
-          </details></article>`;
-      }
-      const agent = event.agent_id ? names.get(event.agent_id) : undefined;
-      return `<article class="event-item"><div class="event-meta"><span class="event-kind">${escapeHtml(event.kind)}</span><time>${timeLabel(event.time)}</time></div><div class="event-text">${escapeHtml(event.text)}${agent ? ` · ${escapeHtml(agent)}` : ''}</div></article>`;
-    }).join('')}</div>` : '<div class="data-block empty">No events</div>'}`;
-}
-
-function inspectTransfer(id: number): void {
-  inspectedTransfer = state?.events.find((event) => event.id === id);
-  showWorkbenchView('events', true);
-  const fold = document.querySelector<HTMLDetailsElement>(`.event-item [data-fold-key="event-${id}"]`);
-  if (!fold) {
-    $('#tab-events').focus();
-    return;
-  }
-  fold.open = true;
-  fold.querySelector('summary')?.focus({ preventScroll: true });
-  fold.scrollIntoView({ block: 'nearest' });
-}
 function renderCosts(): string {
   const summary = state?.expenses;
   const records = expensesCache?.records ?? [];
   const budget = Number(state?.limits.swarm_budget_usd);
   const spent = Number(summary?.total_usd);
   const ratio = Number.isFinite(budget) && budget > 0 && Number.isFinite(spent) ? Math.min(100, spent / budget * 100) : 0;
-  return `<div class="cost-total">${money(summary?.total_usd)}</div><div class="cost-note">${summary?.calls ?? 0} calls${summary?.unpriced_calls ? ` · ${summary.unpriced_calls} unpriced` : ''}</div>
+  return `<div class="cost-total">${summaryCosts ? summaryCosts.combined_usd===null?'Unknown total':money(summaryCosts.combined_usd) : money(summary?.total_usd)}</div>
+    ${summaryCosts?`<div class="cost-row"><span>Summaries</span><span>${money(summaryCosts.summary.total_usd)} · ${summaryCosts.summary.calls} calls</span></div>
+    <details class="inspect-fold"><summary>Summary charges</summary>${summaryCosts.records.map(renderExpenseRecord).join('') || 'None'}</details>`:''}
+    <h3>Agents</h3><div class="cost-note">${summary?.calls ?? 0} calls${summary?.unpriced_calls ? ` · ${summary.unpriced_calls} unpriced` : ''}</div>
     <div class="budget-line"><span>Budget</span><span>${money(summary?.total_usd)} / ${money(state?.limits.swarm_budget_usd)}</span></div><div class="budget-track" aria-label="Budget used"><div class="budget-fill" style="width:${ratio}%"></div></div>
     <div class="cost-row"><span>Input tokens</span><span>${summary?.input_tokens.toLocaleString() ?? '—'}</span></div><div class="cost-row"><span>Cached input</span><span>${summary?.cached_input_tokens.toLocaleString() ?? '—'}</span></div><div class="cost-row"><span>Output tokens</span><span>${summary?.output_tokens.toLocaleString() ?? '—'}</span></div>
     <div class="control-row" style="margin-top:14px"><a class="button secondary small" href="/api/expenses.csv" download aria-label="Download expenses CSV">CSV</a><button class="button secondary small" data-action="refresh-costs">${expensesCache ? 'Refresh' : 'Load calls'}</button></div>
@@ -520,7 +502,10 @@ async function loadContext(agentId: string): Promise<void> {
 }
 async function loadExpenses(): Promise<void> {
   try {
-    expensesCache = await api<ExpensesResponse>('/api/expenses');
+    [expensesCache,summaryCosts] = await Promise.all([
+      api<ExpensesResponse>('/api/expenses'),
+      api<ExpensesResponse & {combined_usd:string|null}>('/api/summary-expenses'),
+    ]);
     if (currentTab === 'costs') renderInspector();
   } catch (error) {
     showError(`Cannot load expense details: ${error instanceof Error ? error.message : String(error)}`);
@@ -530,8 +515,7 @@ async function openOutcomes(): Promise<void> {
   try {
     // A fresh snapshot supports inspection; it never resolves a record on its own.
     const snapshot = await api<SwarmState>('/api/state');
-    state = snapshot;
-    render();
+    if (acceptSnapshot(snapshot)) render();
     let records: MutationRecord[];
     try {
       records = mutations.records();
@@ -621,10 +605,7 @@ function openCreateAgent(): void {
       }),
     });
     await loadState();
-    selectedId = result.id;
-    showInspector(true);
-    currentTab = 'agent';
-    render();
+    selectAgent(result.id);
   });
 }
 
@@ -644,6 +625,8 @@ function openCreateTeam(): void {
       await api('/api/agents', { method: 'POST', body: JSON.stringify(agent) });
     }
     await loadState();
+    const created = state.agents.find(a=>!a.run_id);
+    if (created) selectAgent(created.id);
   });
 }
 
@@ -696,6 +679,7 @@ function openTask(agent: Agent): void {
       }),
     });
     await loadState();
+    selectAgent(agent.id);
   }, 'task');
   if (!modelOptions || !options) return;
   const model = $<HTMLSelectElement>('#task-model');
@@ -781,45 +765,27 @@ async function controlAgent(agentId: string, action: 'pause' | 'resume' | 'cance
   }
 }
 
-root.addEventListener('keydown', (event) => {
-  const tab = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-tab]');
-  if (!tab) return;
-  const index = inspectorTabs.findIndex(([id]) => id === tab.dataset.tab);
-  let target: number;
-  switch (event.key) {
-    case 'ArrowLeft': target = (index - 1 + inspectorTabs.length) % inspectorTabs.length; break;
-    case 'ArrowRight': target = (index + 1) % inspectorTabs.length; break;
-    case 'Home': target = 0; break;
-    case 'End': target = inspectorTabs.length - 1; break;
-    default: return;
-  }
-  event.preventDefault();
-  const [view] = inspectorTabs[target];
-  showWorkbenchView(view, false);
-  $(`#tab-${view}`).focus({ preventScroll: true });
-});
-
 root.addEventListener('click', (event) => {
-  const selector = '[data-action], [data-agent], [data-tab], [data-view], [data-control], [data-artifact], [data-scene], [data-close-dialog]';
+  const selector = '[data-action], [data-agent], [data-view], [data-control], [data-artifact], [data-scene], [data-close-dialog]';
   const target = (event.target as HTMLElement).closest<HTMLElement>(selector);
   if (!target) return;
   if (target.matches('[data-close-dialog]')) {
     ($('#dialog') as HTMLDialogElement).close();
     return;
   }
+  target.closest<HTMLElement>('[popover]')?.hidePopover();
   if (target.dataset.agent) {
+    evidence.setView('orbit');
     selectAgent(target.dataset.agent);
     return;
   }
-  if (target.dataset.tab || target.dataset.view) {
-    const view = target.dataset.tab ?? target.dataset.view!;
-    showWorkbenchView(view, Boolean(target.dataset.view));
-    const control = target.dataset.tab ? $(`#tab-${view}`) : target;
+  if (target.dataset.view) {
+    showWorkbenchView(target.dataset.view);
     const sharedKey = target.dataset.sharedKey;
     const note = sharedKey && Array.from(document.querySelectorAll<HTMLElement>('.shared-item'))
       .find((entry) => entry.dataset.sharedKey === sharedKey);
     if (note) note.scrollIntoView({ block: 'nearest' });
-    (note || control).focus({ preventScroll: true });
+    (note || $('#inspector button') || target).focus({ preventScroll: Boolean(note) });
     return;
   }
   if (target.dataset.control) {
@@ -843,7 +809,23 @@ root.addEventListener('click', (event) => {
     evidence.setView('orbit');
     showInspector($('.workbench').dataset.inspector === 'closed');
   } else if (action === 'create-agent') openCreateAgent();
-  else if (action === 'inspect-transfer') inspectTransfer(Number(target.dataset.eventId));
+  else if (action === 'inspect-transfer' || action === 'event') void history.open(Number(target.dataset.eventId),mission(),timeline);
+  else if (action === 'close-inspector') showInspector(false);
+  else if (action === 'inspect') evidence.setView('desk');
+  else if (action === 'summaries') summaries.configure(state?.task_options?.models ?? []);
+  else if (action === 'mission') {
+    const team = state && members(state,target.dataset.mission ?? '');
+    if (team?.length) selectAgent((team.find(a=>a.run_id===target.dataset.mission) ?? team[0]).id);
+  }
+  else if (action === 'history') {
+    if (!$('#history').hidden) return;
+    $<HTMLButtonElement>('[data-action=summaries]').disabled = true;
+    evidence.setView('orbit');
+    $('#history-toggle').setAttribute('aria-pressed','true');
+    $('#evidence-orbit').setAttribute('aria-pressed','false');
+    summaries.select('',0);
+    void history.start(mission());
+  }
   else if (action === 'create-team') openCreateTeam();
   else if (action === 'task' && agent) openTask(agent);
   else if (action === 'message' && agent) openMessage(agent);
@@ -869,9 +851,25 @@ $('#agent-list').addEventListener('keydown', (event) => {
   const index = rows.indexOf(current as HTMLButtonElement);
   const key = (event as KeyboardEvent).key;
   const next = key === 'Home' ? 0 : key === 'End' ? rows.length - 1 : (index + (key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length;
-  rows[next]?.focus(); rows[next]?.click();
+  rows[next]?.focus();
 });
-window.addEventListener('beforeunload', () => { eventSource?.close(); evidence.dispose(); scene.dispose(); });
+function exitHistory() {
+  if ($('#history').hidden) return;
+  history.stop();
+  $('#history-toggle').setAttribute('aria-pressed','false');
+  $('#evidence-orbit').setAttribute('aria-pressed',String($('.scene-panel').dataset.evidenceView==='orbit'));
+  render();
+}
+$('#evidence-orbit').addEventListener('click',exitHistory);
+$('.scene-panel').addEventListener('viewchange',exitHistory);
+document.addEventListener('keydown', e=>{
+  if (e.key==='Escape' && !document.querySelector('dialog[open],:popover-open')) exitHistory();
+});
+$('#collapse').onclick=()=>{
+  $('#journal-rows').hidden = !$('#journal-rows').hidden;
+  $('#collapse').setAttribute('aria-expanded',String(!$('#journal-rows').hidden));
+};
+window.addEventListener('beforeunload' , () => { eventSource?.close(); evidence.dispose(); scene.dispose(); });
 
 void loadState();
 connectEvents();

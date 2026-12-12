@@ -8,32 +8,12 @@ import './evidence.css';
 
 type View = 'orbit' | 'desk' | 'section';
 type Point = { x: number; y: number };
-type PaneFace = PaneBox & { transform: string; port: Point };
 const labels: Record<Layer, string> = {
   tool: 'Tool result',
   context: 'Working context',
   request: 'Model request',
 };
 const layers: Layer[] = ['tool', 'context', 'request'];
-function paneFace(width: number, height: number, facing: number, tilt: number): PaneFace {
-  const port = { x: facing > 0 ? 1 : width - 1, y: height * 0.62 };
-  if (!tilt) return { left: 0, top: 0, width, height, transform: '', port };
-  const transform = `perspective(680px) rotateZ(${facing * tilt}deg) rotateY(${facing * tilt * 2.7}deg)`;
-  const matrix = new DOMMatrix(transform);
-  const project = (x: number, y: number): Point => {
-    const vertex = matrix.transformPoint({ x: x - width / 2, y: y - height / 2 });
-    return { x: vertex.x / vertex.w + width / 2, y: vertex.y / vertex.w + height / 2 };
-  };
-  const corners = [project(0, 0), project(width, 0), project(width, height), project(0, height)];
-  const left = Math.min(...corners.map((corner) => corner.x));
-  const top = Math.min(...corners.map((corner) => corner.y));
-  return {
-    left, top, transform, port: project(port.x, port.y),
-    width: Math.max(...corners.map((corner) => corner.x)) - left,
-    height: Math.max(...corners.map((corner) => corner.y)) - top,
-  };
-}
-
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, value?: string) {
   const node = document.createElement(tag);
   node.className = cls;
@@ -88,16 +68,10 @@ export class EvidenceView {
   private origin: HTMLElement | null = null;
   private root = element('div', 'evidence-view');
   private compactViewport = window.matchMedia('(max-width: 650px)');
-  private beacon = element('button', 'evidence-beacon');
-  private retained = element('button', 'evidence-beacon evidence-retained');
   private shared = element('button', 'column-readout');
   private sharedCount = 0;
   private showColumn = false;
   private columnCount = element('span', 'column-count');
-  private columnNote = element('span', 'column-note');
-  private columnExcerpt = element('span', 'column-excerpt');
-  private columnWriteWire = linePath('retained');
-  private hasRetained = false;
   private webDock = element('details', 'orbit-web');
   private webToggle = element('summary', 'orbit-web-toggle', 'Web sources');
   private webCount = element('span', 'orbit-web-count');
@@ -105,8 +79,6 @@ export class EvidenceView {
   private transfer = element('aside', 'evidence-peer');
   private openTransfer = element('button', 'evidence-peer-action');
   private transferWire = linePath('peer');
-  private identity = element('div', 'orbit-agent-id');
-  private identityWire = linePath('identity');
   private detail = element('section', 'evidence-section');
   private plates = element('div', 'evidence-plates');
   private pin = element('button', 'evidence-command', 'Pin');
@@ -123,37 +95,28 @@ export class EvidenceView {
   private deskRecordWire = linePath('record');
   private deskRecord: HTMLElement | undefined;
   private deskPort = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-  private beaconWire = linePath('agent');
-  private retainedWire = linePath('retained');
-  private perimeterWire = linePath('web');
   private perimeterEvent: Search | undefined;
   private resize = new ResizeObserver(() => this.syncProjection());
 
   constructor(
     private scene: SwarmScene, private orbit: HTMLButtonElement, private toggle: HTMLButtonElement, private panel: HTMLElement,
   ) {
+    this.perimeter.setAttribute('aria-label', 'Web sources at the perimeter');
     this.webToggle.append(this.webCount);
     this.webDock.append(this.webToggle, this.perimeter);
     const readouts = element('div', 'orbit-readouts');
-    readouts.append(this.shared, this.beacon, this.webDock);
-    this.root.append(this.beaconWire.stem, this.retainedWire.stem, this.perimeterWire.stem, this.transferWire.stem,
-      this.identityWire.stem, this.identity,
-      this.columnWriteWire.stem,
-      this.deskAgentWire.stem, this.deskContextWire.stem, this.deskRecordWire.stem, readouts, this.retained,
-      this.transfer, this.deskAgent, this.deskContext, this.detail);
+    readouts.append(this.shared, this.webDock);
+    this.root.append(this.transferWire.stem, this.deskAgentWire.stem, this.deskContextWire.stem,
+      this.deskRecordWire.stem, readouts, this.transfer, this.deskAgent, this.deskContext, this.detail);
     this.deskPort.setAttribute('r', '3');
     this.deskRecordWire.stem.append(this.deskPort);
     this.deskRecordWire.stem.setAttribute('hidden', '');
     this.transfer.hidden = true;
-    this.identity.hidden = true;
-    this.identity.setAttribute('aria-hidden', 'true');
-    this.identityWire.stem.setAttribute('hidden', '');
     this.transferWire.stem.setAttribute('hidden', '');
-    this.columnWriteWire.stem.setAttribute('hidden', '');
     this.transfer.setAttribute('aria-label', 'Agent transfer');
     this.openTransfer.type = 'button';
     this.openTransfer.dataset.action = 'inspect-transfer';
-    this.openTransfer.setAttribute('aria-controls', 'agent-inspector');
+    this.openTransfer.setAttribute('aria-haspopup', 'dialog');
     this.openTransfer.setAttribute('aria-describedby', 'transfer-preview');
     this.transfer.append(this.openTransfer);
     this.deskAgent.append(this.deskAgentName, this.deskAgentStatus);
@@ -162,17 +125,12 @@ export class EvidenceView {
     this.deskContext.setAttribute('aria-hidden', 'true');
     this.shared.dataset.view = 'shared';
     this.shared.setAttribute('aria-label', 'Inspect shared context');
-    this.shared.append(element('span', 'column-label', 'Shared context'), this.columnCount, this.columnNote, this.columnExcerpt);
-    this.columnNote.hidden = this.columnExcerpt.hidden = true;
-    this.retained.dataset.layer = 'context';
-    this.retained.onclick = () => this.setView('desk');
+    this.shared.append(element('span', 'column-label', 'Shared notes · '), this.columnCount);
     panel.append(this.root);
     this.resize.observe(this.root);
     this.compactViewport.addEventListener('change', this.syncProjection);
     this.setViewAttribute(this.view);
-    this.beacon.title = 'Open evidence desk';
-    this.perimeter.setAttribute('aria-label', 'Web sources at the perimeter');
-    this.toggle.before(this.deskToggle);
+    this.orbit.after(this.deskToggle);
     this.deskToggle.disabled = this.toggle.disabled;
     this.deskToggle.setAttribute('aria-pressed', 'false');
     const bar = element('div', 'evidence-bar');
@@ -190,7 +148,6 @@ export class EvidenceView {
       this.orbit.focus({ preventScroll: true });
       this.setView('orbit');
     };
-    this.beacon.onclick = () => this.setView('desk');
     this.switchView.onclick = () => this.setView('desk');
     this.deskToggle.onclick = () => this.setView('desk');
     this.toggle.onclick = () => this.setView('section');
@@ -202,7 +159,7 @@ export class EvidenceView {
     if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return;
     if (this.view !== 'orbit') {
       this.setView('orbit');
-    } else if (this.compactViewport.matches && this.webDock.open && !this.webDock.hidden) {
+    } else if (this.webDock.open && !this.webDock.hidden) {
       this.webDock.open = false;
       this.webToggle.focus({ preventScroll: true });
     }
@@ -220,6 +177,7 @@ export class EvidenceView {
     this.paneTops = new WeakMap();
     this.setViewAttribute(value);
     this.scene.setView(value);
+    this.panel.dispatchEvent(new Event('viewchange'));
     this.orbit.setAttribute('aria-pressed', String(value === 'orbit'));
     this.toggle.setAttribute('aria-pressed', String(value === 'section'));
     this.deskToggle.setAttribute('aria-pressed', String(value === 'desk'));
@@ -230,8 +188,8 @@ export class EvidenceView {
       this.heading.focus({ preventScroll: true });
     }
     if (value === 'orbit' && document.activeElement !== this.orbit) {
-      const target = this.origin?.isConnected && !this.origin.closest('[hidden]') && this.origin !== this.beacon
-        ? this.origin : previous === 'desk' ? this.deskToggle : this.toggle;
+      const target = this.origin?.isConnected && !this.origin.closest('[hidden]')
+        ? this.origin : this.deskToggle;
       target.focus({ preventScroll: true });
     }
   }
@@ -292,28 +250,9 @@ export class EvidenceView {
 
   private render(): void {
     const displayed = this.pinned?.plates ?? this.current;
-    // Keep the latest observed tool output in the orbital pane while new requests begin.
-    const tool = displayed.get('tool');
-    const latest = (tool?.assignmentReceipt ? undefined : tool) ?? displayed.get('context') ?? displayed.get('request');
-    this.beacon.hidden = this.view !== 'orbit' || !latest || this.scene.isUnavailable();
-    if (!this.beacon.hidden && latest) {
-      this.beacon.dataset.layer = latest.layer;
-      this.beacon.replaceChildren(
-        element('span', 'evidence-beacon-title', latest.title),
-        element('code', 'evidence-preview', plateExcerpt(latest, displayed.get('context')?.text).trim() || 'Empty result'),
-      );
-    }
     const retained = displayed.get('context');
-    this.hasRetained = !this.beacon.hidden && latest?.layer === 'tool' && Boolean(retained?.text);
-    if (this.hasRetained && retained) {
-      this.retained.replaceChildren(
-        element('span', 'evidence-beacon-title', retained.sourceEventId === latest?.id ? 'Retained' : retained.title),
-        element('span', 'evidence-preview', retained.text.trim()),
-      );
-    }
     this.shared.hidden = this.view !== 'orbit' || this.scene.isUnavailable() || !this.showColumn;
-    if (this.shared.hidden) this.columnWriteWire.stem.setAttribute('hidden', '');
-    this.columnCount.textContent = this.sharedCount === 1 ? '1 note' : `${this.sharedCount} notes`;
+    this.columnCount.textContent = String(this.sharedCount);
     this.deskAgentName.textContent = this.agent?.name ?? '';
     this.deskRevision.textContent = retained?.detail ?? '';
     this.detail.hidden = this.view === 'orbit';
@@ -323,7 +262,7 @@ export class EvidenceView {
       : undefined;
     this.scene.setWebSourcesAvailable(this.perimeterEvent !== undefined);
     this.webDock.hidden = !this.perimeterEvent || this.scene.isUnavailable();
-    if (this.webDock.hidden && this.compactViewport.matches) this.webDock.open = false;
+    if (this.webDock.hidden) this.webDock.open = false;
     if (this.perimeterEvent && !this.webDock.hidden
       && this.perimeter.dataset.searchId !== String(this.perimeterEvent.id)) {
       this.perimeter.dataset.searchId = String(this.perimeterEvent.id);
@@ -331,8 +270,6 @@ export class EvidenceView {
       this.perimeter.replaceChildren(element('span', 'evidence-perimeter-title', 'Web sources'),
         ...previewSources(this.perimeterEvent.sources).map(sourceLink));
     }
-    this.beaconWire.stem.toggleAttribute('hidden', this.beacon.hidden);
-    this.perimeterWire.stem.toggleAttribute('hidden', this.webDock.hidden);
     if (!this.detail.hidden) this.renderDetail(displayed);
     this.syncProjection();
   }
@@ -410,6 +347,12 @@ export class EvidenceView {
         row.append(this.disclosure('result', 'Full tool result',
           element('pre', 'evidence-value', plate.text), openDisclosures));
       }
+      if (!section) {
+        const record = element('button', 'evidence-artifact', 'Full record ↗');
+        record.dataset.action = 'event';
+        record.dataset.eventId = String(plate.id);
+        row.append(record);
+      }
       if (section) {
         const inspect = element('button', 'evidence-layer-open', '↗');
         inspect.setAttribute('aria-label', `Inspect ${title.toLowerCase()}`);
@@ -477,24 +420,8 @@ export class EvidenceView {
   }
 
   private syncProjection = (): void => {
-    const compact = this.compactViewport.matches;
-    const docked = compact && this.view === 'orbit' && (
-      !this.shared.hidden || !this.beacon.hidden || !this.webDock.hidden
-    );
-    if (this.panel.classList.contains('orbit-docked') !== docked) {
-      this.panel.classList.toggle('orbit-docked', docked);
-      this.paneTops = new WeakMap();
-      if (docked) this.webDock.open = false;
-      for (const pane of [this.shared, this.beacon, this.perimeter]) {
-        pane.style.removeProperty('visibility');
-        pane.style.removeProperty('transform');
-      }
-    }
-    if (!compact && !this.webDock.open) this.webDock.open = true;
     const projectsLayers = this.view === 'section' && this.root.clientWidth >= 650 && !this.scene.isUnavailable();
     if (!projectsLayers) this.root.classList.remove('projected');
-    this.retained.hidden = !this.hasRetained || this.root.clientWidth < 900;
-    this.retainedWire.stem.toggleAttribute('hidden', this.retained.hidden);
     const deskVisible = this.view === 'desk' && this.root.clientWidth >= 780 && !this.scene.isUnavailable();
     this.deskAgent.hidden = !deskVisible || !this.agent;
     this.deskContext.hidden = !deskVisible || !this.deskRecord;
@@ -503,39 +430,17 @@ export class EvidenceView {
     this.deskContextWire.stem.toggleAttribute('hidden', this.deskContext.hidden);
     if (this.view !== 'orbit') {
       this.transfer.hidden = true;
-      this.identity.hidden = true;
       this.transferWire.stem.setAttribute('hidden', '');
-      this.identityWire.stem.setAttribute('hidden', '');
     }
-    if (!this.frame && (!this.beacon.hidden || !this.webDock.hidden || !this.shared.hidden || deskVisible || projectsLayers)) {
+    if (!this.frame && (!this.webDock.hidden || !this.shared.hidden || deskVisible || projectsLayers)) {
       this.frame = requestAnimationFrame(this.track);
     }
   };
 
   private track = (): void => {
     this.frame = 0;
-    const docked = this.panel.classList.contains('orbit-docked');
-    const column = this.shared.hidden ? undefined : this.placeColumn(docked);
-    const tool = this.current.get('tool');
-    const duplicate = tool?.heading === 'Shared note' && tool.title === this.shared.dataset.sharedKey
-      && tool.preview?.trim().startsWith(this.columnExcerpt.textContent ?? '');
-    this.beaconWire.stem.toggleAttribute('hidden', Boolean(docked || this.beacon.hidden || duplicate));
-    if (docked) this.beacon.toggleAttribute('data-duplicate', Boolean(duplicate));
-    else if (duplicate) this.beacon.style.visibility = 'hidden';
-    const selected = !docked && !this.beacon.hidden ? this.scene.projectSelected() : null;
-    const inner = docked || this.beacon.hidden || duplicate ? undefined
-      : this.placePane(this.beacon, this.beaconWire, selected, 'inner', [column]);
-    const outer = this.retained.hidden ? undefined
-      : this.placePane(this.retained, this.retainedWire, selected, 'outer', [column, inner]);
-    let web: PaneBox | undefined;
-    if (!docked && !this.webDock.hidden) {
-      this.perimeterWire.stem.removeAttribute('hidden');
-      const core = selected && { left: selected.x - 34, top: selected.y - 34, width: 68, height: 68 };
-      web = this.placePane(this.perimeter, this.perimeterWire, this.scene.projectWebSource(),
-        'rim', [column, inner, outer, core ?? undefined]);
-    }
-    const transfer = this.placeTransfer(docked, [column, inner, outer, web]);
-    this.placeIdentity([column, inner, outer, web, transfer]);
+    const column = this.shared.hidden ? undefined : this.placeColumn();
+    this.placeTransfer(this.compactViewport.matches, [column, ...this.scene.projectLabelBoxes()]);
     if (!this.deskAgent.hidden) this.placeDeskLabel(this.deskAgent, this.deskAgentWire, this.scene.projectSelected(), false);
     if (!this.deskContext.hidden) {
       const context = this.scene.projectDeskContext();
@@ -575,47 +480,22 @@ export class EvidenceView {
     this.transfer.style.opacity = reading ? '1' : String(transfer.opacity);
     this.transferWire.stem.style.opacity = String(transfer.opacity);
     if (docked) {
-      this.transfer.style.removeProperty('visibility');
       this.transfer.style.removeProperty('transform');
-    } else {
-      return this.placePane(this.transfer, this.transferWire, transfer.anchor, 'peer', occupied);
-    }
-  }
-
-  private placeIdentity(occupied: (PaneBox | undefined)[]): void {
-    const identity = this.scene.projectHoveredAgent();
-    const wire = this.identityWire;
-    this.identity.hidden = !identity;
-    wire.stem.toggleAttribute('hidden', !identity);
-    if (!identity) return;
-    if (this.identity.textContent !== identity.name) this.identity.textContent = identity.name;
-    const width = this.identity.offsetWidth;
-    const height = this.identity.offsetHeight;
-    const { x, y } = identity.anchor;
-    const stageWidth = this.root.clientWidth;
-    const stageHeight = this.root.clientHeight;
-    const right = { x: x + 38, y: y - height - 28 };
-    const left = { x: x - width - 38, y: right.y };
-    const options = [
-      ...(x < stageWidth * 0.5 ? [right, left] : [left, right]),
-      { x: x - width / 2, y: y - height - 47 },
-      { x: x - width / 2, y: y + 47 },
-    ];
-    const target = options.find(({ x, y }) => x >= 10 && x + width <= stageWidth - 10
-      && y >= 52 && y + height <= stageHeight - 10
-      && !occupied.some((box) => box && x < box.left + box.width + 6 && x + width + 6 > box.left
-        && y < box.top + box.height + 6 && y + height + 6 > box.top));
-    if (!target) {
-      this.identity.hidden = true;
-      wire.stem.setAttribute('hidden', '');
+      this.transfer.style.removeProperty('visibility');
       return;
     }
-    this.identity.style.transform = `translate3d(${target.x}px,${target.y}px,0)`;
-    const portX = Math.max(target.x, Math.min(target.x + width, x));
-    const portY = Math.max(target.y, Math.min(target.y + height, y));
-    const startX = x + (portX - x) * 0.42;
-    const startY = y + (portY - y) * 0.42;
-    wire.line.setAttribute('d', `M${startX},${startY} L${portX},${portY}`);
+    const {x,y} = transfer.anchor;
+    const width = this.transfer.offsetWidth, height = this.transfer.offsetHeight;
+    const left = Math.max(8,Math.min(this.root.clientWidth-width-8,x-width/2));
+    const top = resolvePaneTop({left,top:y-height-36,width,height},occupied,100,
+      this.root.clientHeight-height-42,this.paneTops.get(this.transfer));
+    this.transfer.style.visibility = top === undefined ? 'hidden' : 'visible';
+    this.transferWire.stem.toggleAttribute('hidden',top === undefined);
+    if (top === undefined) return;
+    this.paneTops.set(this.transfer,top);
+    this.transfer.style.transform = `translate3d(${left}px,${top}px,0)`;
+    this.transferWire.line.setAttribute('d',`M${x},${y} L${left+width/2},${top > y ? top : top+height}`);
+    return { left, top, width, height };
   }
 
   private placeLayers(): void {
@@ -669,88 +549,18 @@ export class EvidenceView {
     this.deskPort.setAttribute('cy', String(y));
   }
 
-  private placeColumn(docked: boolean): PaneBox | undefined {
-    const write = this.scene.projectSharedWrite();
-    this.columnNote.hidden = this.columnExcerpt.hidden = !write;
-    this.shared.classList.toggle('published', Boolean(write));
-    if (write) {
-      this.shared.dataset.sharedKey = write.note.key;
-      const id = String(write.eventId);
-      if (this.shared.dataset.eventId !== id) {
-        this.shared.dataset.eventId = id;
-        this.columnNote.textContent = `${write.note.key} · rev ${write.note.revision}`;
-        this.columnExcerpt.textContent = Array.from(write.note.text.trim()).slice(0, 150).join('');
-      }
-    } else {
-      delete this.shared.dataset.sharedKey;
-    }
-    if (docked) return;
-    const point = write?.anchor ?? this.scene.projectContextColumn();
-    this.columnWriteWire.stem.toggleAttribute('hidden', !write || !point);
+  private placeColumn(): PaneBox | undefined {
+    const point = this.scene.projectColumnBase();
     this.shared.style.visibility = point ? 'visible' : 'hidden';
     if (!point) return;
-    const width = this.shared.offsetWidth;
-    const height = this.shared.offsetHeight;
-    const wall = this.root.clientWidth - width - 10;
-    const right = point.x + 46 <= wall;
-    const start = write ? point.x + (right ? 46 : -width - 46) : point.x - width / 2;
-    const left = Math.max(10, Math.min(wall, start));
-    const top = Math.max(58, Math.min(this.root.clientHeight - height - 10, point.y - height / 2));
+    const write = this.scene.projectSharedWrite();
+    if (write) this.shared.dataset.sharedKey = write.note.key;
+    else delete this.shared.dataset.sharedKey;
+    const width = this.shared.offsetWidth, height = this.shared.offsetHeight;
+    const left = Math.max(6, Math.min(this.root.clientWidth - width - 6, point.x - width / 2));
+    const top = Math.min(this.root.clientHeight - height - 8, point.y + 18);
     this.shared.style.transform = `translate3d(${left}px,${top}px,0)`;
-    if (write) {
-      const edge = right ? left : left + width;
-      this.columnWriteWire.line.setAttribute('d', `M${point.x},${point.y} L${edge},${top + height / 2}`);
-    }
     return { left, top, width, height };
-  }
-
-  private placePane(
-    pane: HTMLElement, wire: ReturnType<typeof linePath>, point: Point | null,
-    placement: 'inner' | 'outer' | 'rim' | 'peer', occupied: (PaneBox | undefined)[],
-  ): PaneBox | undefined {
-    if (!point) {
-      pane.style.visibility = wire.stem.style.visibility = 'hidden';
-      this.paneTops.delete(pane);
-      return;
-    }
-    const width = this.root.clientWidth;
-    const height = this.root.clientHeight;
-    const right = (point.x < width / 2) === (placement === 'inner');
-    const facing = right ? 1 : -1;
-    const offset = Math.min(1, Math.abs(2 * point.x / width - 1));
-    const tilt = width >= 850 && (placement === 'inner' || placement === 'outer') ? (placement === 'inner' ? 5 + offset * 6 : 3) : 0;
-    const face = paneFace(pane.offsetWidth, pane.offsetHeight, facing, tilt);
-    const { width: paneWidth, height: paneHeight } = face;
-    const desiredLeft = point.x + (placement === 'peer' ? -paneWidth / 2 : right ? 54 : -paneWidth - 54);
-    pane.style.visibility = wire.stem.style.visibility = 'visible';
-    const left = placement === 'rim' ? (right ? width - paneWidth - 16 : 16)
-      : Math.max(12, Math.min(width - paneWidth - 12, desiredLeft));
-    const rise = placement === 'outer' ? 108 : placement === 'rim' ? (width >= 850 ? 122 : 32) : placement === 'peer' ? 45 : 52;
-    const topLimit = Math.max(58, height - paneHeight - 12);
-    const ideal = Math.max(58, Math.min(topLimit, point.y - rise - paneHeight / 2));
-    const top = resolvePaneTop(
-      { left, top: ideal, width: paneWidth, height: paneHeight }, occupied, 58, topLimit, this.paneTops.get(pane),
-    );
-    if (top === undefined) {
-      pane.style.visibility = wire.stem.style.visibility = 'hidden';
-      return;
-    }
-    this.paneTops.set(pane, top);
-    const end = left - face.left + face.port.x;
-    const endY = top - face.top + face.port.y;
-    const lead = Math.min(38, Math.abs(point.x - end) * 0.45);
-    pane.style.transform = `translate3d(${left - face.left}px,${top - face.top}px,0) ${face.transform}`;
-    pane.dataset.facing = right ? 'left' : 'right';
-    if (placement === 'peer') {
-      const edge = point.y < top ? top : top + paneHeight;
-      const port = Math.max(left + 10, Math.min(left + paneWidth - 10, point.x));
-      wire.line.setAttribute('d', `M${point.x},${point.y} L${port},${edge}`);
-    } else if (placement === 'rim') {
-      wire.line.setAttribute('d', `M${point.x},${point.y} L${end - facing * lead},${endY} H${end}`);
-    } else {
-      wire.line.setAttribute('d', `M${point.x},${point.y} C${point.x + facing * lead},${point.y} ${end - facing * lead},${endY} ${end},${endY}`);
-    }
-    return { left, top, width: paneWidth, height: paneHeight };
   }
 
   dispose(): void {

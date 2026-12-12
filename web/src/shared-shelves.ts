@@ -19,6 +19,7 @@ export class SharedShelves {
   readonly group = new THREE.Group();
   private slots: ReturnType<SharedShelves['makeSlot']>[];
   private notes: readonly SharedEntry[] = [];
+  private missionRuns?: ReadonlySet<string>;
   private visible: readonly SharedEntry[] = [];
   private lastWrite?: { note: SharedEntry; time: number; eventId: number };
 
@@ -29,12 +30,19 @@ export class SharedShelves {
     this.layout();
   }
 
-  updateNotes(notes: readonly SharedEntry[]): void {
+  private inMission(note: SharedEntry): boolean {
+    return !this.missionRuns || Boolean(note.run_id && this.missionRuns.has(note.run_id));
+  }
+
+  updateNotes(notes: readonly SharedEntry[], missionRuns?: ReadonlySet<string>): void {
     this.notes = notes;
+    this.missionRuns = missionRuns;
+    if (this.lastWrite && !this.inMission(this.lastWrite.note)) this.lastWrite = undefined;
     this.layout();
   }
 
   publish(note: SharedEntry, time: number, eventId: number): void {
+    if (!this.inMission(note)) return;
     this.lastWrite = { note, time, eventId };
     this.layout();
   }
@@ -59,17 +67,22 @@ export class SharedShelves {
     this.slots.forEach(({ group, plate, rim, glow }, index) => {
       if (!group.visible) return;
       const strength = write?.note.key === this.visible[index]?.key ? writeEnergy : 0;
-      plate.material.opacity = (0.15 + strength * 0.48) * fade;
-      rim.material.opacity = (0.43 + strength * 0.57) * fade;
-      glow.material.opacity = (0.35 + strength * 0.65) * fade;
+      const light = this.inMission(this.visible[index]) ? fade : fade * 0.23;
+      plate.material.opacity = (0.15 + strength * 0.48) * light;
+      rim.material.opacity = (0.43 + strength * 0.57) * light;
+      glow.material.opacity = (0.35 + strength * 0.65) * light;
       glow.scale.set(1.04 + strength * 0.28, 0.23 + strength * 0.19, 1);
     });
     return writeEnergy;
   }
 
   private layout(): void {
-    const latest = this.lastWrite && this.notes.find((note) => note.key === this.lastWrite?.note.key);
-    const visible = this.notes.slice(0, capacity);
+    const latest = this.lastWrite && this.notes.find((note) => note.key === this.lastWrite?.note.key &&
+      note.revision === this.lastWrite.note.revision && this.inMission(note));
+    const visible = this.notes.filter((note) => this.inMission(note)).slice(0, capacity);
+    if (visible.length < capacity && this.missionRuns) {
+      visible.push(...this.notes.filter((note) => !this.inMission(note)).slice(0, capacity - visible.length));
+    }
     if (latest && !visible.includes(latest)) visible[visible.length - 1] = latest;
     this.visible = visible;
     this.slots.forEach(({ group }, index) => {

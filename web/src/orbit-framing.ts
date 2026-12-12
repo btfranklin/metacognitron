@@ -8,8 +8,9 @@ const sine = orbitRise * cosine;
 /** Get the camera's Z distance that fits a sphere between the four viewport planes. */
 export function orbitSphereDistance(
   center: Vector3, radius: number, horizontalSlope: number, upperSlope: number, lowerSlope: number,
+  aimY = orbitAimY,
 ): number {
-  const y = center.y - orbitAimY;
+  const y = center.y - aimY;
   const towardCamera = y * sine + center.z * cosine;
   const up = y * cosine - center.z * sine;
   // Add the sphere's radius along each plane normal before solving for depth.
@@ -26,9 +27,9 @@ export function agentPositions(count: number): Vector3[] {
   if (count === 1) return [firstAgentPosition.clone()];
   if (count === 2) return [new Vector3(2.38, 0, 0.4), new Vector3(-2.38, 0.42, -0.4)];
   if (count === 3) return [
-    new Vector3(2.66, 0.21, 0.55),
-    new Vector3(-3.20, 0.79, -0.15),
-    new Vector3(0.14, 1.70, -1.86),
+    new Vector3(2.78, 0.03, 0.63),
+    new Vector3(-3.09, 0.60, -0.15),
+    new Vector3(1.40, 1.84, -2.20),
   ];
   const positions: Vector3[] = [];
   for (let i = 0; i < count; i += 1) {

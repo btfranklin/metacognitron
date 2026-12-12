@@ -741,6 +741,7 @@ class Engine:
             {
                 "revision": self.context.revision,
                 "working": candidate,
+                "previous_working": old,
                 "before": old[start:start + 480],
                 "after": candidate[start:start + 480],
                 "estimated_tokens": self._token_count(candidate),

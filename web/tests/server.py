@@ -4,12 +4,32 @@ import socket
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 import uvicorn
 
-from metacognitron.core import Context, RunStore
+from metacognitron.core import Context, ModelReply, RunStore, ToolCall, Usage
 from metacognitron.swarm.api import create_app
 from metacognitron.swarm.settings import Settings
+
+
+class OfflineReader:
+    """Read one file, keep the rule, and finish the task."""
+
+    def __init__(self):
+        self.calls = iter([
+            ToolCall("file", "read_file", {"path": "rules.txt", "start_line": 1, "line_count": 1}),
+            ToolCall("edit", "edit_context", {
+                "expected_revision": 1, "content": "Touching a wall ends the game.",
+            }),
+        ])
+
+    async def complete(self, request):
+        call = next(self.calls, None)
+        return ModelReply(
+            str(uuid4()), "Checked the rule.", [call] if call else [], Usage(80, 20), [], request.model
+        )
+
 
 with TemporaryDirectory(prefix="metacognitron-browser-") as directory:
     root = Path(directory)
@@ -18,8 +38,12 @@ with TemporaryDirectory(prefix="metacognitron-browser-") as directory:
         state_dir=root / "state",
         web_dist=Path(__file__).resolve().parents[1] / "dist",
     )
-    app = create_app(settings, use_configured_provider=False)
-    if "--empty" not in sys.argv:
+    reader = OfflineReader() if "--reader" in sys.argv else None
+    app = create_app(settings, reader, use_configured_provider=False)
+    if reader:
+        (settings.workspace / "rules.txt").write_text("Touching a wall ends the game.")
+        app.state.swarm.create_agent("Vega", "Builder")
+    elif "--empty" not in sys.argv:
         swarm = app.state.swarm
         agent = swarm.create_agent("Atlas", "Builder")
         agent.update(run_id="browser-fixture", status="completed", task="Inspect saved evidence")

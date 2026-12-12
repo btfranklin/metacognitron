@@ -7,7 +7,7 @@ from decimal import Decimal
 from typing import Any
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -15,8 +15,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from metacognitron.core import RunStore
 
+from .missions import evidence, history, missions
 from .routing import ModelRoutes
 from .settings import Settings
+from .summaries import install_summaries
 from .swarm import Swarm
 
 
@@ -117,6 +119,26 @@ def create_app(
     @app.get("/api/state")
     async def state():
         return swarm.state()
+
+    @app.get("/api/missions")
+    async def list_missions():
+        return {"missions": missions(swarm)}
+
+    @app.get("/api/missions/{mission_id}/history")
+    async def mission_history(
+        mission_id: str,
+        before: int | None = Query(default=None, ge=1, le=2**63 - 1),
+        limit: int = Query(default=50, ge=1, le=200),
+    ):
+        return history(swarm, mission_id, before=before, limit=limit)
+
+    @app.get("/api/missions/{mission_id}/evidence/{event_id}")
+    async def mission_evidence(mission_id: str, event_id: int):
+        if not 0 < event_id < 2**63:
+            raise KeyError("Invalid event ID.")
+        return await evidence(swarm, mission_id, event_id)
+
+    install_summaries(app, swarm)
 
     @app.post("/api/agents", status_code=201)
     async def create_agent(body: AgentBody):

@@ -7,19 +7,49 @@ import {
 } from './optics';
 import { observatoryRoom } from './observatory-room';
 import { agentPositions, firstAgentPosition, orbitAimY, orbitRise, orbitSphereDistance } from './orbit-framing';
+import { OrbitLabels, type AgentLabel, type OrbitAnchor } from './orbit-labels';
+import './orbit-labels.css';
 import { peerTransfer, peerTransferColors, type PeerTransfer } from './peer-transfer';
 import { SelectionPlasma } from './plasma';
 import { gatewayRadius, reportsWebReturn, webGateway } from './web-gateway';
 import { SharedShelves } from './shared-shelves';
-import type { Agent, AgentStatus, SharedEntry, SwarmEvent } from './types';
+import type { Agent, SharedEntry, SwarmEvent } from './types';
 
 type AgentShape = 'shard' | 'octahedron' | 'dodecahedron' | 'icosahedron' | 'tetrahedron' | 'prism';
-type AgentForm = { root: THREE.Group; visual: THREE.Group; shape: AgentShape; body: THREE.Mesh; material: THREE.ShaderMaterial; edges: THREE.LineSegments; core: THREE.Group; coreBody: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>; inner: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>; halo: THREE.Sprite; plates: THREE.Mesh<THREE.ExtrudeGeometry, THREE.ShaderMaterial>[]; sectionShell: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>; cutFaces: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>; opening: number; interior: THREE.Points; plasma: SelectionPlasma; agent: Agent; base: THREE.Vector3; position: THREE.Vector3; arrival: number; phase: number; selection: number; color: THREE.Color };
+type AgentForm = {
+  edit?: EditFragments;
+  root: THREE.Group;
+  visual: THREE.Group;
+  shape: AgentShape;
+  body: THREE.Mesh;
+  material: THREE.ShaderMaterial;
+  edges: THREE.LineSegments;
+  core: THREE.Group;
+  coreBody: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+  inner: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+  halo: THREE.Sprite;
+  plates: THREE.Mesh<THREE.ExtrudeGeometry, THREE.ShaderMaterial>[];
+  sectionShell: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+  cutFaces: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+  opening: number;
+  interior: THREE.Points;
+  plasma: SelectionPlasma;
+  agent: Agent;
+  base: THREE.Vector3;
+  position: THREE.Vector3;
+  arrival: number;
+  phase: number;
+  selection: number;
+  color: THREE.Color;
+};
 type SceneView = 'orbit' | 'desk' | 'section';
 const columnFootY = -2.14;
+const crystalRadius = 0.375;
+const orbitScaleBase = 1.94;
+const selectedGrowth = 0.53;
 const defaultYaw = -0.08;
 
-type BeamTarget = 'column' | 'web' | 'file' | 'peer';
+type BeamTarget = 'column' | 'web' | 'peer';
 type Beam = {
   target: BeamTarget;
   duration: number;
@@ -37,19 +67,71 @@ type Beam = {
 };
 const roleShapes: Record<string, AgentShape> = {
   builder: 'shard', researcher: 'octahedron', reviewer: 'dodecahedron',
-  coordinator: 'icosahedron', tester: 'tetrahedron', designer: 'prism',
+  coordinator: 'octahedron', tester: 'tetrahedron', designer: 'prism', writer: 'dodecahedron',
 };
 const crystalColors: Record<AgentShape, number> = {
   shard: 0x79aaff, octahedron: 0x57e5e1, dodecahedron: 0xb88eff,
   icosahedron: 0xffba98, tetrahedron: 0x8fe6a4, prism: 0xf49fc7,
 };
-const statusColors: Record<AgentStatus, number> = {
-  idle: 0x8e8ba7, thinking: 0x9b7bff, reading: 0x52c8ee, writing: 0x57dca7,
-  running: 0xffbf66, editing_context: 0xe783ec, sharing: 0x64d2ff, paused: 0xffd878,
-  completed: 0x63d7a0, cancelled: 0x858199, error: 0xff6d84, blocked: 0xff9b61,
-};
+const shapes = Object.keys(crystalColors) as AgentShape[];
+
+/** Show an accepted context change. Gold fragments enter and blue fragments leave. */
+class EditFragments {
+  private mesh = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.026),
+    new THREE.MeshBasicMaterial({
+      transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
+    }), 10);
+  private change: 'added' | 'removed' | 'revised' = 'added';
+  private created = 0;
+  private point = new THREE.Vector3();
+  private matrix = new THREE.Matrix4();
+
+  constructor(parent: THREE.Group) {
+    this.mesh.frustumCulled = false;
+    parent.add(this.mesh);
+  }
+
+  start(change: typeof this.change, time: number) {
+    this.change = change;
+    this.created = time;
+    this.mesh.visible = true;
+    const color = new THREE.Color();
+    for (let i = 0; i < this.mesh.count; i++) {
+      this.mesh.setColorAt(i, color.setHex(this.outgoing(i) ? 0x8ad6da : 0xffd284));
+    }
+    this.mesh.instanceColor!.needsUpdate = true;
+  }
+
+  private outgoing(index: number) {
+    return this.change === 'removed' || (this.change === 'revised' && index % 2 === 0);
+  }
+
+  render(time: number, visibility: number, reducedMotion: boolean) {
+    if (!this.mesh.visible) return;
+    const progress = (time - this.created) / 2.4;
+    if (progress >= 1) return this.reset();
+    const t = reducedMotion ? 0.42 : progress;
+    this.mesh.material.opacity = visibility * Math.sin(Math.PI * t);
+    for (let i = 0; i < this.mesh.count; i++) {
+      const outward = this.outgoing(i);
+      const radius = 0.34 + 0.35 * (outward ? t : 1 - t);
+      const angle = (outward ? -1 : 1) * (i * 2.4 + t * 2.8);
+      this.point.set(Math.sin(angle) * radius, 0.44 * Math.sin(i * 3.9 + t * 2), Math.cos(angle) * radius);
+      this.mesh.setMatrixAt(i, this.matrix.makeRotationZ(angle).setPosition(this.point));
+    }
+    this.mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  reset() { this.mesh.visible = false; }
+  dispose() {
+    this.mesh.geometry.dispose();
+    this.mesh.material.dispose();
+    this.mesh.dispose();
+  }
+}
 
 export class SwarmScene {
+  private labels?: OrbitLabels;
   private renderer!: THREE.WebGLRenderer;
   private scene = new THREE.Scene();
   private camera: THREE.PerspectiveCamera;
@@ -77,12 +159,13 @@ export class SwarmScene {
   private pointer = new THREE.Vector2();
   private intersections: THREE.Intersection[] = [];
   private hoverPoint: THREE.Vector2 | null = null;
-  private hovered?: AgentForm;
+  private hovered?: AgentForm | 'column';
   private root = new THREE.Group();
   private agentGroup = new THREE.Group();
   private forms: AgentForm[] = [];
   private hasRoster = false;
   private launchLight = 0;
+  private columnTargets: THREE.Mesh[] = [];
   private hitTargets: THREE.Object3D[] = [];
   private beams: Beam[] = [];
   private contextColumn = new THREE.Group();
@@ -99,6 +182,7 @@ export class SwarmScene {
   private rotationOverridden = false;
   private selectedId: string | null = null;
   private onSelect: (id: string) => void;
+  private onOpenShared: () => void;
   private onRotationChange: (enabled: boolean) => void;
   private pointerDown = { x: 0, y: 0 };
   private pointerMoved = false;
@@ -114,9 +198,13 @@ export class SwarmScene {
   private viewportChanged = false;
   private listeners = new AbortController();
 
-  constructor(canvas: HTMLCanvasElement, onSelect: (id: string) => void, onRotationChange: (enabled: boolean) => void = () => {}) {
+  constructor(
+    canvas: HTMLCanvasElement, onSelect: (id: string) => void, onOpenShared: () => void,
+    onRotationChange: (enabled: boolean) => void,
+  ) {
     this.canvas = canvas;
     this.onSelect = onSelect;
+    this.onOpenShared = onOpenShared;
     this.onRotationChange = onRotationChange;
     this.resizeObserver = new ResizeObserver(() => { this.viewportChanged = true; });
     const rect = canvas.getBoundingClientRect();
@@ -135,6 +223,7 @@ export class SwarmScene {
       canvas.dataset.unavailable = 'true';
       return;
     }
+    this.labels = new OrbitLabels(canvas);
     this.scene.fog = new THREE.FogExp2(0x05060a, 0.028);
     this.scene.add(new THREE.AmbientLight(0x9385bd, 1.4));
     const key = new THREE.PointLight(0x8e73ff, 20, 20);
@@ -173,7 +262,6 @@ export class SwarmScene {
 
   isUnavailable(): boolean { return this.unavailable; }
   setSelected(id: string | null): void { this.selectedId = id; }
-  setFocused(enabled: boolean): void { this.setView(enabled ? 'section' : 'orbit'); }
   setView(view: SceneView): void { this.view = view; }
   setDeskContext(visible: boolean, source?: 'tool' | 'web'): void {
     this.deskContextAvailable = visible;
@@ -212,18 +300,22 @@ export class SwarmScene {
 
   setWebSourcesAvailable(value: boolean): void { this.webSourcesAvailable = value; }
 
-  projectWebSource(): { x: number; y: number } | null {
+  projectColumnBase(): { x: number; y: number } | null {
     if (this.unavailable || this.view !== 'orbit') return null;
-    return this.projectPoint(this.gateway.group.getWorldPosition(this.projection));
+    return this.projectPoint(this.contextColumn.localToWorld(this.projection.set(0, columnFootY, 0)));
   }
 
-  projectContextColumn(): { x: number; y: number } | null {
-    if (this.unavailable || this.view !== 'orbit') return null;
-    return this.projectPoint(this.contextColumn.localToWorld(this.projection.set(0, 1.03, 0)));
+  agentColor(agent: Agent): string {
+    const color = agent.id === this.selectedId ? 0xffbd68 : crystalColors[this.shapeForRole(agent.role)];
+    return '#' + color.toString(16).padStart(6, '0');
   }
 
-  updateSharedNotes(notes: readonly SharedEntry[]): void {
-    if (!this.unavailable) this.shelves.updateNotes(notes);
+  updateLabels(labels: readonly AgentLabel[]): void {
+    this.labels?.update(labels);
+  }
+
+  updateSharedNotes(notes: readonly SharedEntry[], missionRuns?: ReadonlySet<string>): void {
+    if (!this.unavailable) this.shelves.updateNotes(notes, missionRuns);
   }
 
   notePublished(note: SharedEntry, eventId: number): void {
@@ -244,11 +336,8 @@ export class SwarmScene {
     return this.projectPoint(form.core.getWorldPosition(this.projection));
   }
 
-  projectHoveredAgent() {
-    const form = this.view === 'orbit' && !this.dragging ? this.hovered : undefined;
-    if (!form || !this.hoverPoint) return null;
-    const anchor = this.projectPoint(form.core.getWorldPosition(this.projection));
-    return anchor ? { anchor, name: form.agent.name } : null;
+  projectLabelBoxes() {
+    return this.labels?.boxes() ?? [];
   }
 
   projectPeerTransfer() {
@@ -290,7 +379,7 @@ export class SwarmScene {
     if (this.unavailable) return;
     const old = new Map(this.forms.map((form) => [form.agent.id, form]));
     this.forms = [];
-    this.hitTargets = [];
+    this.hitTargets = [...this.columnTargets];
     const positions = agentPositions(agents.length);
     agents.forEach((agent, index) => {
       const previous = old.get(agent.id);
@@ -314,10 +403,10 @@ export class SwarmScene {
         form.cutFaces.geometry = cutFaceGeometry(geometry);
         form.shape = shape;
       }
+      if (form.agent.run_id !== agent.run_id) form.edit?.reset();
       form.agent = agent;
       form.base.copy(point);
-      const resting = agent.status === 'idle' || agent.status === 'completed';
-      const color = resting ? crystalColors[shape] : statusColors[agent.status];
+      const color = crystalColors[shape];
       form.color.setHex(color);
       (form.interior.material as THREE.PointsMaterial).color.setHex(color);
       form.plasma.setColor(0xffab40);
@@ -337,20 +426,14 @@ export class SwarmScene {
       }
       return;
     }
-    const beamKinds: Record<string, number> = {
-      'workspace.read': 0x51d2ed, 'workspace.write': 0x74dda6,
-      'shared.read': 0x9a7cff, 'shared.write': 0xe38cf0,
-    };
-    const color = beamKinds[event.kind];
     const agentId = event.agent_id;
     if (!agentId) return;
     const form = this.forms.find((item) => item.agent.id === agentId);
     if (!form || (event.payload.run_id && event.payload.run_id !== form.agent.run_id)) return;
-    if (color) {
-      const write = event.kind === 'shared.write' ? this.shelves.currentWrite(this.clock.getElapsed()) : undefined;
-      if (event.kind === 'shared.write' && write?.eventId !== event.id) return;
-      this.makeBeam(agentId, color, event.kind.endsWith('.read'), event.kind.startsWith('shared.') ? 'column' : 'file',
-        { noteKey: write?.eventId === event.id ? write.note.key : undefined });
+    if (event.kind === 'shared.read') this.makeBeam(agentId, 0x9a7cff, true, 'column');
+    if (event.kind === 'shared.write') {
+      const write = this.shelves.currentWrite(this.clock.getElapsed());
+      if (write?.eventId === event.id) this.makeBeam(agentId, 0xe38cf0, false, 'column', { noteKey: write.note.key });
     }
     if (reportsWebReturn(event)) {
       const requestId = typeof event.payload.request_id === 'string' ? event.payload.request_id : undefined;
@@ -358,11 +441,18 @@ export class SwarmScene {
         beam.target === 'web' && beam.runId === form.agent.run_id && beam.requestId === requestId);
       if (!alreadyShown) this.makeBeam(agentId, 0x75ffde, true, 'web', { duration: 2.65, requestId });
     }
-    if (event.kind === 'context.edited') form.phase = -Math.PI / 2;
+    const change = event.payload.change;
+    if (event.kind === 'context.edited' && event.payload.run_id === form.agent.run_id
+      && (change === 'added' || change === 'removed' || change === 'revised')) {
+      form.edit ??= new EditFragments(form.root);
+      form.edit.start(change, this.clock.getElapsed());
+    }
   }
 
   dispose(): void {
     cancelAnimationFrame(this.frame);
+    this.labels?.dispose();
+    for (const form of this.forms) this.disposeForm(form);
     this.listeners.abort();
     this.resizeObserver.disconnect();
     this.clock.dispose();
@@ -530,6 +620,8 @@ export class SwarmScene {
       new THREE.MeshStandardMaterial({ color: 0x66636a, metalness: 0.65, roughness: 0.32, transparent: true }));
     pedestal.position.y = columnFootY;
     this.contextColumn.add(pedestal);
+    // Only the solid surfaces take clicks. The glow extends beyond the column.
+    this.columnTargets = [shell, pedestal];
     const collar = new THREE.Mesh(new THREE.TorusGeometry(0.80, 0.014, 8, 96),
       new THREE.MeshBasicMaterial({ color: 0xffbd68, toneMapped: false, transparent: true }));
     collar.rotation.x = Math.PI / 2;
@@ -567,7 +659,6 @@ export class SwarmScene {
     if (Object.hasOwn(roleShapes, name)) return roleShapes[name];
     let hash = 0;
     for (const letter of name) hash = (hash * 31 + letter.charCodeAt(0)) >>> 0;
-    const shapes = Object.values(roleShapes);
     return shapes[hash % shapes.length];
   }
 
@@ -620,7 +711,7 @@ export class SwarmScene {
     geometry.computeVertexNormals();
     original.dispose();
     geometry.computeBoundingSphere();
-    const scale = 0.375 / geometry.boundingSphere!.radius;
+    const scale = crystalRadius / geometry.boundingSphere!.radius;
     geometry.scale(scale, scale, scale);
     geometry.computeBoundingSphere();
     return geometry;
@@ -630,7 +721,7 @@ export class SwarmScene {
     const root = new THREE.Group();
     const visual = new THREE.Group();
     const shape = this.shapeForRole(agent.role);
-    const color = statusColors[agent.status] ?? 0x9b7bff;
+    const color = crystalColors[shape];
     const opening = { value: 0 };
     const material = new THREE.ShaderMaterial({
       uniforms: {
@@ -806,6 +897,7 @@ export class SwarmScene {
     form.interior.geometry.dispose();
     (form.interior.material as THREE.Material).dispose();
     form.plasma.dispose();
+    form.edit?.dispose();
   }
 
   private glowTexture(): THREE.Texture {
@@ -898,13 +990,7 @@ export class SwarmScene {
       this.root.worldToLocal(beam.curve.v2);
     } else {
       this.root.worldToLocal(this.contextColumn.getWorldPosition(beam.curve.v2));
-      if (beam.target === 'file') {
-        beam.curve.v2.lerp(beam.curve.v0, 0.33);
-        beam.curve.v2.y += 0.23;
-        beam.curve.v2.z += 0.18;
-      } else {
-        beam.curve.v2.y += 0.10;
-      }
+      beam.curve.v2.y += 0.10;
     }
     beam.curve.v1.copy(beam.curve.v0).lerp(beam.curve.v2, 0.5);
     beam.curve.v1.y += recipient ? 0.50 + Math.min(0.5, beam.curve.v0.distanceTo(beam.curve.v2) * 0.14)
@@ -936,7 +1022,8 @@ export class SwarmScene {
       if (!this.dragging || this.pointerId !== event.pointerId) return;
       const dx = event.clientX - this.pointerDown.x;
       const dy = event.clientY - this.pointerDown.y;
-      if (Math.hypot(dx, dy) > 4) this.pointerMoved = true;
+      if (!this.pointerMoved && Math.hypot(dx, dy) <= 4) return;
+      this.pointerMoved = true;
       if (event.buttons === 1) {
         if (event.shiftKey || event.button === 1) {
           this.pan.x += dx * 0.008 / this.zoom;
@@ -951,9 +1038,10 @@ export class SwarmScene {
       if (this.pointerId !== event.pointerId) return;
       this.dragging = false;
       this.pointerId = -1;
-      if (this.pointerMoved) return;
-      const form = this.pickAgent(event.clientX, event.clientY);
-      if (form) this.onSelect(form.agent.id);
+      if (this.pointerMoved || this.view !== 'orbit' || event.button !== 0) return;
+      const target = this.pickTarget(event.clientX, event.clientY);
+      if (target === 'column') this.onOpenShared();
+      else if (target) this.onSelect(target.agent.id);
     }, { signal: this.listeners.signal });
     this.canvas.addEventListener('pointerleave', () => { this.hoverPoint = null; }, { signal: this.listeners.signal });
     for (const event of ['pointercancel', 'lostpointercapture']) {
@@ -979,7 +1067,7 @@ export class SwarmScene {
     }, { signal: this.listeners.signal });
   }
 
-  private pickAgent(x: number, y: number): AgentForm | undefined {
+  private pickTarget(x: number, y: number): AgentForm | 'column' | undefined {
     const rect = this.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height || x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return;
     this.pointer.set(((x - rect.left) / rect.width) * 2 - 1, 1 - ((y - rect.top) / rect.height) * 2);
@@ -987,6 +1075,7 @@ export class SwarmScene {
     this.intersections.length = 0;
     this.raycaster.intersectObjects(this.hitTargets, false, this.intersections);
     for (const hit of this.intersections) {
+      if (hit.object.parent === this.contextColumn && this.contextColumn.visible) return 'column';
       const form = this.forms.find((item) => item.body === hit.object && item.root.visible);
       if (form) return form;
     }
@@ -1009,14 +1098,41 @@ export class SwarmScene {
     this.orbitDistance = 0;
   }
 
-  private fitOrbit(delta: number): number {
+  private drawLabels(): void {
+    const base = this.projectColumnBase();
+    if (!this.labels || !base || this.focusAmount > 0.08) return this.labels?.hide();
+    const top = this.projectPoint(this.contextColumn.localToWorld(this.projection.set(0, 2.02, 0)));
+    const side = this.projectPoint(this.contextColumn.localToWorld(this.projection.set(0.62, 0, 0)));
+    if (!top || !side) return this.labels.hide();
+    const pixels = this.canvas.clientHeight * this.camera.projectionMatrix.elements[5] / 2;
+    const anchors: OrbitAnchor[] = [];
+    for (const form of this.forms) {
+      const point = this.projection.setFromMatrixPosition(form.core.matrixWorld);
+      const depth = -point.applyMatrix4(this.camera.matrixWorldInverse).z;
+      const center = this.projectPoint(this.projection.setFromMatrixPosition(form.core.matrixWorld));
+      if (!center) continue;
+      const selected = form.agent.id === this.selectedId;
+      const attention = form === this.hovered || form.agent.status === 'blocked' || form.agent.status === 'error';
+      anchors.push({
+        id: form.agent.id, ...center, color: this.agentColor(form.agent),
+        // Follow the selection scale without moving the label on each light pulse.
+        radius: crystalRadius * (orbitScaleBase + selectedGrowth * form.selection) * pixels / depth,
+        priority: selected ? 2 : attention ? 1 : 0,
+      });
+    }
+    this.labels.render(anchors, base, {
+      left: 2 * base.x - side.x, top: top.y, width: 2 * (side.x - base.x), height: base.y - top.y,
+    }, this.reducedMotion);
+  }
+
+  private fitOrbit(delta: number, aimY: number): number {
     const verticalSlope = Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
     const horizontalSlope = verticalSlope * this.camera.aspect * 0.94;
     const upperSlope = verticalSlope * 0.86;
     const lowerSlope = verticalSlope * 0.96;
     let distance = 7.4;
     const include = (center: THREE.Vector3, radius: number) => {
-      distance = Math.max(distance, orbitSphereDistance(center, radius, horizontalSlope, upperSlope, lowerSlope));
+      distance = Math.max(distance, orbitSphereDistance(center, radius, horizontalSlope, upperSlope, lowerSlope, aimY));
     };
     for (const form of this.forms) {
       // Keep room for the full plasma ring before it fades in.
@@ -1071,7 +1187,7 @@ export class SwarmScene {
     this.deskWall.material.uniforms.visibility.value = this.deskAmount;
     this.floor.setView(this.deskAmount, this.sectionAmount);
     for (const form of this.forms) {
-      const active = !['idle', 'paused', 'completed', 'cancelled'].includes(form.agent.status);
+      const active = !['idle', 'paused', 'completed', 'cancelled', 'error', 'blocked'].includes(form.agent.status);
       const pulse = !this.reducedMotion && active ? 1 + Math.sin(time * 2.4 + form.phase) * 0.06 : 1;
       const selected = this.selectedId === form.agent.id;
       form.position.lerp(form.base, ease);
@@ -1097,7 +1213,8 @@ export class SwarmScene {
       form.sectionShell.material.depthWrite = form.cutFaces.material.depthWrite = form.opening > 0.54;
       for (const plate of form.plates) plate.visible = form.opening > 0.02;
       const orbitScale = 1 - Math.max(this.deskAmount, this.sectionAmount);
-      const scale = pulse * (1.94 + form.selection * (0.20 + 0.33 * orbitScale + 0.31 * this.deskAmount) + form.opening * 0.64);
+      const growth = THREE.MathUtils.lerp(0.20, selectedGrowth, orbitScale) + 0.31 * this.deskAmount;
+      const scale = pulse * (orbitScaleBase + form.selection * growth + form.opening * 0.64);
       this.palette.copy(form.color).lerp(this.energyColor.set(0xffa52e), form.selection * 0.91);
       if (selected) this.palette.lerp(this.energyColor.set(0xffdfb6), this.deskAmount * 0.74);
       (form.material.uniforms.uColor.value as THREE.Color).copy(this.palette);
@@ -1122,6 +1239,7 @@ export class SwarmScene {
         * (1 - form.opening * 0.84) * (1 - this.deskAmount * 0.55);
       form.plasma.update(time, form.selection * settled * (1 - form.opening) * (1 - this.deskAmount), this.reducedMotion);
       (form.interior.material as THREE.PointsMaterial).opacity = visible * 0.75 * (1 - this.deskAmount * 0.68);
+      form.edit?.render(time, orbitScale, this.reducedMotion);
       form.interior.rotation.y += this.reducedMotion ? 0 : delta * 0.22;
     }
     this.root.updateMatrixWorld(true);
@@ -1141,11 +1259,14 @@ export class SwarmScene {
     this.focusAmount += ((hero ? 1 : 0) - this.focusAmount) * ease;
     const orbitAmount = 1 - this.focusAmount;
     const focusDistance = THREE.MathUtils.lerp(3.10, 5.6, this.deskAmount);
-    const distance = THREE.MathUtils.lerp(this.fitOrbit(delta), focusDistance * Math.max(1, 0.78 / this.camera.aspect), this.focusAmount);
+    // The mission heading shares the upper part of the canvas on desktop.
+    const orbitAim = orbitAimY + (window.innerWidth > 650 && this.forms.length
+      ? THREE.MathUtils.clamp((630 - this.canvas.clientHeight) * 0.0028, 0.14, 0.38) : 0);
+    const distance = THREE.MathUtils.lerp(this.fitOrbit(delta, orbitAim), focusDistance * Math.max(1, 0.78 / this.camera.aspect), this.focusAmount);
     const cameraPanX = this.pan.x * orbitAmount + this.camera.aspect * distance
       * (this.deskAmount * 0.194 - this.sectionAmount * 0.027);
     const cameraPanY = this.pan.y * orbitAmount - this.deskAmount * 0.25;
-    const aimY = this.focusPoint.y + cameraPanY + orbitAimY * orbitAmount;
+    const aimY = this.focusPoint.y + cameraPanY + orbitAim * orbitAmount;
     const rise = THREE.MathUtils.lerp(0.169, orbitRise, orbitAmount) + this.sectionAmount * 0.030 + this.deskAmount * 0.044;
     this.camera.position.copy(this.focusPoint);
     this.camera.position.x += cameraPanX;
@@ -1154,9 +1275,9 @@ export class SwarmScene {
     this.camera.lookAt(this.focusPoint.x + cameraPanX, aimY, this.focusPoint.z);
     this.camera.updateMatrixWorld();
     this.hovered = this.view === 'orbit' && this.hoverPoint && !this.dragging
-      ? this.pickAgent(this.hoverPoint.x, this.hoverPoint.y) : undefined;
-    this.canvas.classList.toggle('agent-target', Boolean(this.hovered));
-    if (this.hovered) {
+      ? this.pickTarget(this.hoverPoint.x, this.hoverPoint.y) : undefined;
+    this.canvas.classList.toggle('orbit-target', Boolean(this.hovered));
+    if (this.hovered && this.hovered !== 'column') {
       const edge = this.hovered.edges.material as THREE.LineBasicMaterial;
       edge.color.lerp(this.energyColor.set(0xffeccf), 0.38);
       edge.opacity = Math.min(1, edge.opacity + 0.20);
@@ -1196,5 +1317,6 @@ export class SwarmScene {
     this.gateway.render(this.webSourcesAvailable, webIntensity, orbitAmount, this.reducedMotion);
     this.renderer.setClearColor(0x07050b, this.sectionAmount * 0.985);
     this.renderer.render(this.scene, this.camera);
+    this.drawLabels();
   };
 }

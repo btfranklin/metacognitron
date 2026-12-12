@@ -16,7 +16,7 @@ const state = {
   shared: [] as SharedEntry[], expenses: {}, events: [] as SwarmEvent[],
 };
 
-async function openWorkbench(page: Page, withoutWebGL = false, snapshot = state): Promise<void> {
+async function openWorkbench(page: Page, withoutWebGL = false, snapshot = state, beforeSnapshot?: () => Promise<void>): Promise<void> {
   await page.addInitScript((disableWebGL: boolean) => {
     class EvidenceEvents extends EventTarget {
       static OPEN = 1;
@@ -32,9 +32,13 @@ async function openWorkbench(page: Page, withoutWebGL = false, snapshot = state)
       } as typeof getContext;
     }
   }, withoutWebGL);
-  await page.route('http://workbench.test/**', route => {
+  await page.route('http://workbench.test/**', async route => {
     const path = new URL(route.request().url()).pathname;
-    if (path === '/api/state') return route.fulfill({ json: snapshot });
+    if (path === '/api/state') {
+      await beforeSnapshot?.();
+      return route.fulfill({ json: snapshot });
+    }
+    if (path.startsWith('/api/')) return route.fallback();
     return route.fulfill({ path: join(dist, path === '/' ? 'index.html' : path) });
   });
   await page.goto('http://workbench.test/');
@@ -132,14 +136,14 @@ test('the turntable rotates agents horizontally around the fixed context column'
   await emit(page, 17, 'tool.completed', {
     run_id: 'run', tool: 'read_file', path: 'notes.txt', result: '1: A saved finding.',
   });
-  const wire = page.locator('.evidence-line-agent path').first();
-  await expect(wire).toHaveAttribute('d', /^M\S+ C/);
+  const label = page.locator('.orbit-label[data-agent=agent]');
+  await expect(label).toBeVisible();
   const rect = (await canvas.boundingBox())!;
   const start = { x: rect.x + rect.width * 0.5, y: rect.y + rect.height * 0.75 };
   const position = async () => {
     await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     const bounds = (await column.boundingBox())!;
-    const [x, y] = (await wire.getAttribute('d'))!.split(' ')[0].slice(1).split(',').map(Number);
+    const { x, y } = (await label.boundingBox())!;
     return { columnX: bounds.x + bounds.width / 2, agent: { x, y } };
   };
   const drag = async (dx: number, dy: number) => {
@@ -151,7 +155,7 @@ test('the turntable rotates agents horizontally around the fixed context column'
   };
 
   const original = await position();
-  expect(original.columnX).toBeCloseTo(start.x, 1);
+  expect(Math.abs(original.columnX - start.x)).toBeLessThan(0.5);
   expect(await drag(0, -112)).toEqual(original);
   await canvas.press('ArrowUp');
   expect(await position()).toEqual(original);
@@ -171,28 +175,38 @@ test('the turntable rotates agents horizontally around the fixed context column'
   expect(diagonal.agent.y).toBeCloseTo(horizontal.agent.y, 1);
 });
 
-test('selecting a live shared excerpt opens the saved note', async ({ page }) => {
+test('the 3D column and its button open the same published note', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const earlier = { key: 'scope', text: 'Keep the protected request.', owner: 'user', revision: 1 };
   const note = { key: 'result', text: 'The parser accepted the retained example.', owner: 'agent', revision: 2, run_id: 'run' };
   await openWorkbench(page, false, { ...state, shared: [earlier] });
   const column = page.getByRole('button', { name: 'Inspect shared context' });
-  await expect(column.getByText('1 note', { exact: true })).toBeVisible();
+  await expect(column).toContainText('Shared notes · 1');
+  const canvas = page.locator('#scene');
+  const box = (await canvas.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await expect(canvas).toHaveCSS('cursor', 'pointer');
+  await page.mouse.down();
+  await page.mouse.move(x + 12, y, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.getByRole('button', { name: 'Back to agent' })).toBeHidden();
   await emit(page, 15, 'shared.write', { entry: note, run_id: 'run' });
-  await expect(column.getByText('result · rev 2')).toBeVisible();
-  await expect(column.getByText(note.text)).toBeVisible();
+  await expect(column).toContainText('Shared notes · 2');
+  await expect(page.locator('#journal')).toContainText('Shared a note · result');
   await emit(page, 16, 'shared.write', { entry: { ...note, revision: 1, text: 'Older text' }, run_id: 'run' });
-  await expect(column.getByText(note.text)).toBeVisible();
   await emit(page, 17, 'tool.completed', { tool: 'publish_context', result: JSON.stringify(note), run_id: 'run' });
-  const tool = page.locator('.evidence-beacon:not(.evidence-retained)').filter({ hasText: note.text });
-  await expect(tool).toBeHidden();
-  await column.click();
-  await expect(page.getByRole('tab', { name: 'Shared', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(column).toHaveAttribute('data-shared-key', 'result');
   const article = page.getByRole('article').filter({ hasText: note.text });
+  await page.mouse.click(x, y);
+  await expect(article).toBeFocused();
+  await page.getByRole('button', { name: 'Back to agent' }).click();
+  await column.click();
   await expect(article).toBeFocused();
 });
 
-test('the orbit shows live transfers between the recorded runs and keeps their full text in Events', async ({ page }) => {
+test('the orbit shows live transfers between the recorded runs and opens the full message', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   const peer = { ...state.agents[0], id: 'peer', name: 'Sage', role: 'Reviewer', run_id: 'peer-run' };
   const assignment = { target: peer.id, task: 'Compare the parser output with the saved example.', run_id: 'run', target_run_id: 'peer-run' };
@@ -221,11 +235,9 @@ test('the orbit shows live transfers between the recorded runs and keeps their f
   });
   await expect(inspect).toBeFocused();
   await page.keyboard.press('Enter');
-  const panel = page.getByRole('tabpanel', { name: 'Events', exact: true });
-  const record = panel.locator('[data-fold-key="event-13"]');
-  await expect(record.locator('summary')).toBeFocused();
+  const record = page.getByRole('dialog');
   await expect(record.getByText(message, { exact: true })).toBeVisible();
-  await expect(panel.locator('[data-fold-key="event-14"]')).not.toHaveAttribute('open', '');
+  await expect(record).not.toContainText('Recorded worker result.');
 });
 
 test('only a completed web action or returned citations can trigger a pulse', () => {
@@ -244,7 +256,8 @@ test('only a completed web action or returned citations can trigger a pulse', ()
 
 test('the inspector updates the selected run while preserving keyboard control', async ({ page }) => {
   await openWorkbench(page, true);
-  const panel = page.getByRole('tabpanel', { name: 'Agent', exact: true });
+  const panel = page.locator('#inspector');
+  await panel.locator('.technical > summary').click();
   const pause = panel.getByRole('button', { name: 'Pause Atlas' });
   await pause.focus();
   const update = async (status: string, context_tokens: number, activity: string) => {
@@ -256,21 +269,17 @@ test('the inspector updates the selected run while preserving keyboard control',
     }, snapshot);
   };
   await update('writing', 120, 'Using write_file');
-  await expect(panel.getByText('Using write_file')).toBeVisible();
+  await expect(panel.getByText('Editing files')).toBeVisible();
   await expect(panel.getByRole('meter', { name: 'Context tokens' })).toHaveAttribute('value', '120');
   await expect(pause).toBeFocused();
   await update('paused', 120, 'Paused');
   await expect(panel.getByRole('button', { name: 'Resume Atlas' })).toBeFocused();
   await update('completed', 120, 'Completed');
   await expect(panel.getByRole('button', { name: 'Message', exact: true })).toBeFocused();
-  const agent = page.getByRole('tab', { name: 'Agent', exact: true });
-  await agent.focus();
-  await page.keyboard.press('ArrowRight');
-  const shared = page.getByRole('tab', { name: 'Shared', exact: true });
-  await expect(shared).toBeFocused();
-  await expect(shared).toHaveAttribute('aria-selected', 'true');
-  await page.keyboard.press('Home');
-  await expect(agent).toBeFocused();
+  const team = page.getByRole('button', { name: 'Team', exact: true });
+  await team.press('Enter');
+  await page.locator('#team-menu [data-view=shared]').press('Enter');
+  await panel.getByRole('button', { name: 'Back to agent' }).press('Enter');
   await expect(panel).toBeVisible();
 });
 
@@ -281,6 +290,7 @@ test('evidence stays pinned through live edits and excludes other runs', async (
   });
   const focus = page.getByRole('button', { name: 'Cross-section', exact: true });
   await edit(10, 'run', 'First retained line');
+  await page.getByRole('button', { name: 'Evidence', exact: true }).click();
   await focus.click();
   const section = page.getByRole('region', { name: 'Context cross-section' });
   await expect(section.getByText('First retained line', { exact: true })).toBeVisible();
@@ -293,7 +303,7 @@ test('evidence stays pinned through live edits and excludes other runs', async (
   await expect(section).not.toContainText('Unrelated observation');
   await page.keyboard.press('Escape');
   await expect(section).toBeHidden();
-  await expect(focus).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Evidence', exact: true })).toBeFocused();
 });
 
 test('web citations and retained text stay accessible without WebGL', async ({ page }) => {
@@ -350,9 +360,7 @@ test('orbital readouts open the shared context and the recorded evidence', async
   const column = page.getByRole('button', { name: 'Inspect shared context' });
   await expect(column).toBeVisible();
   await column.click();
-  await expect(page.getByRole('tab', { name: 'Shared', exact: true })).toHaveAttribute('aria-selected', 'true');
-
-  await page.getByRole('button', { name: 'Agent details' }).click();
+  await page.getByRole('button', { name: 'Back to agent' }).click();
   await emit(page, 13, 'tool.completed', {
     run_id: 'run', tool: 'read_file', path: 'snake.ts',
     result: '1: if (wrap) x = (x + width) % width;',
@@ -360,51 +368,16 @@ test('orbital readouts open the shared context and the recorded evidence', async
   await emit(page, 14, 'context.edited', {
     run_id: 'run', before: '', after: 'Wrap at the east edge after signal 3.', source_event_id: 13,
   });
-  const source = page.getByRole('button', { name: /snake\.ts.*if \(wrap\)/s });
-  const retained = page.getByRole('button', { name: 'Retained Wrap at the east edge after signal 3.' });
-  await expect(source).toBeVisible();
-  await expect(retained).toBeVisible();
-  await expect.poll(() => source.evaluate((pane) => new DOMMatrix(getComputedStyle(pane).transform).is2D)).toBe(false);
+  await expect(page.locator('#journal')).toContainText('snake.ts');
+  await expect(page.locator('.orbit-label')).toContainText('Atlas');
+  await expect(page.locator('#journal')).not.toContainText('read_file');
   const desktop = page.viewportSize()!;
-  await page.setViewportSize({ width: 390, height: 844 });
-  await expect(source).toBeVisible();
-  await expect(column).toBeVisible();
-  await expect.poll(() => source.evaluate((pane) => new DOMMatrix(getComputedStyle(pane).transform).is2D)).toBe(true);
-  await expect.poll(async () => {
-    const stage = await page.locator('#scene').boundingBox();
-    const sharedBox = await column.boundingBox();
-    const toolBox = await source.boundingBox();
-    if (!stage || !sharedBox || !toolBox) return false;
-    return sharedBox.y >= stage.y + stage.height && toolBox.y >= stage.y + stage.height
-      && sharedBox.x + sharedBox.width <= toolBox.x;
-  }).toBe(true);
-  await page.setViewportSize(desktop);
   await emit(page, 15, 'web.search', {
     run_id: 'run', request_id: 'lookup', action: 'citations',
     citations: [{ url: 'https://www.iana.org/help/example-domains', title: 'Example Domains' }],
   });
   const web = page.getByRole('navigation', { name: 'Web sources at the perimeter' });
-  await expect(web.getByRole('link', { name: 'Example Domains www.iana.org' })).toBeVisible();
-  const gateway = page.locator('.evidence-line-web path');
-  const coreLine = page.locator('.evidence-line-agent path').first();
-  await expect(gateway).toHaveAttribute('d', /^M\S+ /);
-  const fixedPoint = (await gateway.getAttribute('d'))?.split(' ')[0];
-  const previousCore = await coreLine.getAttribute('d');
-  const [x, y] = previousCore!.split(' ')[0].slice(1).split(',').map(Number);
-  const stage = (await page.locator('#scene').boundingBox())!;
-  await page.mouse.move(stage.x + x, stage.y + y);
-  const identity = page.locator('.orbit-agent-id');
-  await expect(identity).toHaveText('Atlas');
-  await expect(identity).toBeVisible();
-  await page.mouse.down();
-  await expect(identity).toBeHidden();
-  await page.mouse.up();
-  await page.locator('.topbar-title').hover();
-  await expect(identity).toBeHidden();
-  await page.locator('#scene').focus();
-  for (let i = 0; i < 4; i += 1) await page.keyboard.press('ArrowLeft');
-  await expect(coreLine).not.toHaveAttribute('d', previousCore!);
-  expect((await gateway.getAttribute('d'))?.split(' ')[0]).toBe(fixedPoint);
+  await expect(web).toBeHidden();
   await page.setViewportSize({ width: 390, height: 844 });
   const webToggle = page.locator('summary.orbit-web-toggle');
   await expect(webToggle).toBeVisible();
@@ -417,14 +390,14 @@ test('orbital readouts open the shared context and the recorded evidence', async
   await expect(citation).toBeHidden();
   await expect(webToggle).toBeFocused();
   await page.setViewportSize(desktop);
-  await expect(citation).toBeVisible();
-  await retained.click();
+  await expect(citation).toBeHidden();
+  await page.getByRole('button', { name: 'Inspect evidence' }).click();
   const desk = page.getByRole('region', { name: 'Evidence desk' });
   await expect(desk.getByText('Retained from tool result')).toBeVisible();
   const recordWire = page.locator('.evidence-line-record');
   await expect(recordWire).toBeVisible();
   await expect(recordWire.locator('path')).toHaveAttribute('d', /^M\S+ H/);
-  const modes = page.getByRole('group', { name: 'Workbench views' });
+  const modes = page.getByRole('navigation', { name: 'Workbench views' });
   const orbit = modes.getByRole('button', { name: 'Orbit', exact: true });
   await expect(modes.getByRole('button', { name: 'Evidence', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await orbit.click();
@@ -444,6 +417,7 @@ test('a projected layer opens its full record at the desk with keyboard focus', 
     run_id: 'run', excerpt: retained, model: 'fixture', revision: 2, source_event_id: 20,
   });
   const section = page.getByRole('button', { name: 'Cross-section', exact: true });
+  await page.getByRole('button', { name: 'Evidence', exact: true }).click();
   await section.click();
   const open = page.getByRole('button', { name: 'Inspect model request', exact: true });
   await expect(page.getByText('Uses the context edit above')).toBeVisible();
@@ -459,7 +433,7 @@ test('a projected layer opens its full record at the desk with keyboard focus', 
   await expect(request).toBeFocused();
   await expect(request.getByText(retained, { exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(section).toBeFocused();
+  await expect(page.getByRole('button', { name: 'Evidence', exact: true })).toBeFocused();
 });
 
 test('the evidence desk shows a status change without a new evidence record', async ({ page }) => {
@@ -478,4 +452,142 @@ test('the evidence desk shows a status change without a new evidence record', as
     }, snapshot);
     await expect(status).toHaveText(next);
   }
+});
+
+test('Orbit isolates missions and History can open a source for an earlier run', async ({ page }) => {
+  const time = new Date(0).toISOString();
+  const atlas = { ...state.agents[0], root_run_id: 'run', task: 'Inspect parser' };
+  const sage = { ...atlas, id: 'sage', name: 'Sage', run_id: 'other', root_run_id: 'other', status: 'blocked', task: 'Inspect docs' };
+  const makeMission = (a: typeof atlas) => ({
+    id: a.run_id, task: a.task, updated_at: time, status: a.status === 'blocked' ? 'blocked' : 'active', agents: [a],
+  });
+  const missions = [makeMission(atlas), makeMission(sage)];
+  const archive = makeMission({ ...atlas, run_id: 'archive', root_run_id: 'archive', task: 'Previous task' });
+  const event = (id:number, root:string, kind:string, data:SwarmEvent['payload']):SwarmEvent => ({
+    id, agent_id: root === 'other' ? 'sage' : 'agent', time, text: '', kind,
+    payload: { root_run_id: root, run_id: root, ...data },
+  });
+  const read = event(1,'archive','tool.completed',{ tool:'read_file',path:'earlier.py' });
+  const edit = event(2,'archive','context.edited',{ change:'added', added:'Original evidence',source_event_id:1 });
+  const events = [
+    event(3,'run','context.edited',{change:'added',added:'Current parser'}),
+    event(4,'other','shared.write',{entry:{key:'Documentation'}}),
+    event(5,'run','model.request',{model:'technical'}),
+  ];
+  const requests:string[] = [];
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    requests.push(route.request().method()+' '+path);
+    if (path.endsWith('/summary')) return route.fulfill({json:{enabled:false}});
+    if (path.endsWith('/missions')) return route.fulfill({json:{missions:[...missions,archive]}});
+    if (path.endsWith('/history')) return route.fulfill({json:{
+      events: path.includes('/archive/') ? [edit,read] : events.filter(e=>e.payload.run_id==='other'), next_before:null,
+    }});
+    if (path.endsWith('/evidence/2')) return route.fulfill({json:{event:edit,source:read,before:'First',after:'Original evidence'}});
+    if (path.endsWith('/evidence/1')) return route.fulfill({json:{event:read,text:'Exact archived file content'}});
+    return route.abort();
+  });
+  const snapshot = {...state, agents:[atlas,sage], missions, events};
+  await openWorkbench(page,true,snapshot);
+  await expect(page.locator('#mission-title')).toContainText('Inspect parser');
+  await expect(page.locator('#alerts')).toContainText('Needs attention');
+  await expect(page.locator('#inspector')).toContainText('Current parser');
+  await expect(page.locator('#journal')).not.toContainText('Documentation');
+  await expect(page.locator('#journal-rows button')).toHaveCount(1);
+  await page.locator('#mission-title').click();
+  await page.locator('#mission-list').getByText('Inspect docs').click();
+  await expect(page.locator('#journal')).toContainText('Documentation');
+  await expect(page.locator('#inspector')).not.toContainText('Current parser');
+  await page.locator('#history-toggle').click();
+  await page.locator('#history-mission').selectOption('archive');
+  await page.locator('#history-filter').selectOption('Context');
+  await page.locator('#history-list button').click();
+  const detail = page.getByRole('dialog');
+  await expect(detail).toContainText('Original evidence');
+  await detail.getByRole('button',{name:/Source/}).click();
+  await expect(detail).toContainText('Exact archived file content');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button',{name:'Orbit',exact:true}).click();
+  await expect(page.locator('#mission-title')).toContainText('Inspect docs');
+  expect(requests.every(r=>r.startsWith('GET '))).toBeTruthy();
+});
+
+test('opt-in summaries show their evidence and give way to new live activity', async ({ page }) => {
+  const atlas = { ...state.agents[0], root_run_id: 'run', task:'Inspect parser' };
+  const task = { id:1, agent_id:'agent', kind:'agent.task', time:new Date(0).toISOString(),
+    text:'',payload:{run_id:'run',root_run_id:'run',task:atlas.task} };
+  const snapshot = {...state, agents:[atlas], events:[task], task_options:{models:[{id:'lab/fixed',route:'lab'}]},
+    missions:[{id:'run',task:atlas.task,agents:[atlas],status:'active'}]};
+  let calls = 0;
+  let settings = {enabled:false};
+  await page.route('**/api/missions/run/summary', route=>{
+    const method = route.request().method();
+    if (method === 'PUT') settings = route.request().postDataJSON();
+    if (method === 'POST') calls++;
+    return route.fulfill({json:{...settings,summary: calls ? {
+      text:'Atlas started the review.',event_ids:[1],event_id:1,agent_updates:[],
+    }:null}});
+  });
+  await page.route('**/api/missions/run/evidence/1',route=>route.fulfill({json:{event:task}}));
+  await openWorkbench(page,true,snapshot);
+  await page.getByRole('button',{name:'Settings'}).click();
+  await page.getByText('Mission summaries').click();
+  expect(calls).toBe(0);
+  await page.getByRole('checkbox').check();
+  await page.locator('#summary-cap').fill('0.05');
+  await page.getByText('Save settings').click();
+  await expect(page.locator('#progress')).toContainText('Atlas started the review.');
+  expect(settings).toEqual({enabled:true,model:'lab/fixed',max_cost_usd:'0.05'});
+  await page.getByRole('button',{name:'Summary source 1'}).click();
+  await expect(page.getByRole('dialog')).toContainText(atlas.task);
+  await page.keyboard.press('Escape');
+  await emit(page,2,'context.edited',{run_id:'run',root_run_id:'run',change:'added',added:'A new fact'});
+  await expect(page.locator('#progress')).not.toContainText('AI summary');
+  await expect(page.locator('#inspector')).toContainText('A new fact');
+  expect(calls).toBe(1);
+});
+
+test('sidebar actions keep their size on refresh and when the panel reopens', async ({ page }) => {
+  await page.addInitScript(() => {
+    const observer = new MutationObserver(() => {
+      const button = document.querySelector<HTMLButtonElement>('.brief-actions button');
+      if (!button) return;
+      document.body.dataset.firstHeight = String(button.offsetHeight);
+      observer.disconnect();
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  });
+  const agent = { ...state.agents[0], status: 'completed' };
+  await openWorkbench(page, true, { ...state, agents: [agent] });
+  await page.reload();
+  const actions = page.locator('.brief-actions button');
+  await expect(actions).toHaveCount(3);
+  const heights = await actions.evaluateAll(buttons => buttons.map(b => b.offsetHeight));
+  expect(heights.every(h => h >= 40 && h <= 56)).toBe(true);
+  await expect(page.locator('body')).toHaveAttribute('data-first-height', String(heights[0]));
+
+  await page.getByRole('button', { name: 'Close agent details' }).click();
+  await page.locator('.workbench').evaluate(el => el.getAnimations().forEach(a => a.finish()));
+  const opening = await page.locator('[data-action=toggle-inspector]').evaluate(button => {
+    button.click();
+    return [...document.querySelectorAll<HTMLButtonElement>('.brief-actions button')].map(b => b.offsetHeight);
+  });
+  expect(opening).toEqual(heights);
+});
+
+test('a late page-load response cannot erase a newer live event', async ({page}) => {
+  const newest = { ...state, events: [{
+    id:47, agent_id:'agent', kind:'context.edited', time:new Date().toISOString(), text:'',
+    payload:{run_id:'run',change:'added',added:'Latest rule'},
+  }] };
+  await openWorkbench(page, true, state, async () => {
+    await page.waitForFunction(() => 'fixtureStream' in window);
+    await page.evaluate(data=>{
+      (window as unknown as {fixtureStream:EventTarget}).fixtureStream.dispatchEvent(
+        new MessageEvent('state',{data:JSON.stringify(data)}),
+      );
+    },newest);
+  });
+  await emit(page,48,'model.request',{run_id:'run',model:'fixture'});
+  await expect(page.locator('#inspector')).toContainText('Latest rule');
 });

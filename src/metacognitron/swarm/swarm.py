@@ -16,6 +16,7 @@ from metacognitron.core.provider import ToolSet
 
 from .budget import BudgetedProvider
 from .evidence import search_sources, source_match
+from .missions import context_delta, missions, participant
 from .records import Records
 from .routing import AUTO_CODE, ModelRoutes, canonical
 from .selection import select_worker
@@ -114,6 +115,13 @@ class Swarm:
                     "run_id": run_id,
                     **self.source_evidence(run_id, entry["text"]),
                 }
+        agent = self.agents.get(agent_id) if agent_id else None
+        if agent and agent.get("run_id"):
+            payload = {
+                "run_id": agent["run_id"],
+                "root_run_id": agent.get("root_run_id") or agent["run_id"],
+                **(payload or {}),
+            }
         event = self.records.event(
             {
                 "kind": kind,
@@ -569,7 +577,10 @@ class Swarm:
         signal.set()
         self.pause_signals[agent_id] = signal
         self._launch(agent_id)
-        self.emit("agent.task", agent_id, f"{agent['name']} started a task")
+        self.emit(
+            "agent.task", agent_id, f"{agent['name']} started a task",
+            participant(agent, self.agent_model(agent)),
+        )
 
     async def run_task(
         self,
@@ -654,7 +665,7 @@ class Swarm:
         else:
             agent.setdefault("pending_user_messages", []).append(text)
         self.records.save_agent(agent)
-        self.emit("agent.message", agent_id, "User message received")
+        self.emit("agent.message", agent_id, "User message received", {"text": text})
         self._wake(agent_id)
         for child in self.agents.values():
             if (
@@ -720,7 +731,7 @@ class Swarm:
         else:
             raise ValueError("Use pause, resume, or cancel.")
         self.records.save_agent(agent)
-        self.emit(f"agent.{action}", agent_id, agent["activity"])
+        self.emit(f"agent.{action}", agent_id, agent["activity"], {"status": agent["status"]})
 
     async def _run(self, agent_id: str) -> None:
         agent = self.get_agent(agent_id)
@@ -783,7 +794,17 @@ class Swarm:
         finally:
             agent["calls"] = engine.calls_used
             self.records.save_agent(agent)
-            self.emit("agent.finished", agent_id, agent["activity"])
+            self.emit(
+                "agent.finished",
+                agent_id,
+                agent["activity"],
+                {
+                    "status": agent["status"],
+                    "request_id": f"{engine.run_id}:{engine.calls_used}",
+                    "result": agent["result"][:480],
+                    "error": (agent["error"] or "")[:480],
+                },
+            )
             parent = agent.get("parent")
             if parent and not self.closing:
                 self._report_to_parent(parent, agent, engine.store)
@@ -864,6 +885,8 @@ class Swarm:
             excerpt = engine.context.working[:480]
             evidence = {}
             for edit in self.records.run_events(engine.run_id, ("context.edited",), limit=1):
+                if edit["payload"].get("change") in {"removed", "unchanged"}:
+                    continue
                 retained = edit["payload"]["after"]
                 if retained and retained in engine.context.working and any(
                     isinstance(item.get("content"), str) and retained in item["content"]
@@ -922,11 +945,8 @@ class Swarm:
         elif kind == "context_edit_accepted":
             run_id = self.engines[agent_id].run_id
             self.set_activity(agent_id, "editing_context", "Updated working context")
-            evidence = (
-                self.source_evidence(run_id, payload["after"])
-                if payload["after"] != payload["before"]
-                else {}
-            )
+            delta = context_delta(payload["previous_working"], payload["working"])
+            evidence = self.source_evidence(run_id, delta["added"]) if delta["added"] else {}
             self.emit(
                 "context.edited",
                 agent_id,
@@ -937,6 +957,7 @@ class Swarm:
                     "revision": payload["revision"],
                     "before": payload["before"],
                     "after": payload["after"],
+                    **delta,
                     **evidence,
                 },
             )
@@ -986,8 +1007,20 @@ class Swarm:
         recent = {
             (event["payload"].get("run_id"), event["kind"]) for event in timeline.values()
         }
+        milestones = (
+            "agent.task", "agent.finished", "agent.observation", "agent.blocked",
+            "team.assigned", "team.waiting", "shared.write", "context.edited", "web.search",
+            "agent.message", "agent.pause", "agent.cancel", "agent.resume", "agent.woken",
+            "tool.unknown", "workspace.write",
+        )
         for agent in self.agents.values():
             if run_id := agent["run_id"]:
+                # Traffic in a different mission must not empty this run's journal on reload.
+                if len(timeline) >= 100 and sum(
+                    (run_id, kind) in recent for kind in milestones
+                ) < 3:
+                    for event in self.records.run_events(run_id, milestones, limit=3):
+                        timeline[event["id"]] = event
                 for kind in evidence:
                     if (run_id, kind) not in recent:
                         timeline.update(
@@ -1007,6 +1040,7 @@ class Swarm:
             "task_options": self._task_options(),
             "allow_shell": self.tools_for_agent is None and self.settings.allow_shell,
             "agents": [self._agent_summary(agent) for agent in self.agents.values()],
+            "missions": missions(self, current_only=True),
             "shared": self.records.shared(),
             "expenses": self.ledger.summary(),
             "events": self._recent_events(),

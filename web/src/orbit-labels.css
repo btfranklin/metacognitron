@@ -1,0 +1,66 @@
+.orbit-labels {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  container-type: inline-size;
+}
+.orbit-labels[hidden], .orbit-leader[hidden] { display: none; }
+.orbit-label {
+  z-index: 1;
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: grid;
+  text-align: left;
+  font: 500 clamp(12px, 1.38cqw, 16px)/1.22 var(--font-display);
+  color: #e1e2ea;
+  padding: 2px 6px 3px 13px;
+  width: max-content;
+  max-width: clamp(125px, 22cqw, 242px);
+  border: none;
+  background: transparent;
+  text-shadow: 0 1px 4px #000, 0 0 9px #000, 0 0 14px #06090f;
+  pointer-events: auto;
+  will-change: transform;
+}
+.orbit-label::before {
+  content: '';
+  position: absolute;
+  inset: 5px auto auto 0;
+  width: 3px;
+  height: 1.36em;
+  background: var(--agent-light);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--agent-light), transparent 48%);
+}
+.orbit-label :is(strong, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.orbit-label strong {
+  color: #fffdfa;
+  font-size: 1.46em;
+  font-weight: 650;
+  line-height: 1.16;
+  letter-spacing: .015em;
+}
+.orbit-label:is(:hover, :focus-visible) strong { color: var(--agent-light); }
+.orbit-leader {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 50%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, currentColor 48%, currentColor);
+  opacity: .65;
+}
+@container (max-width: 480px) {
+  .orbit-label { padding-left: 8px; max-width: 26cqw; }
+  .orbit-label:not([aria-pressed=true]) span { display: none; }
+  .orbit-label[aria-pressed=true] span {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .orbit-label strong { font-size: 1.24em; }
+  .orbit-label::before { width: 2px; height: 1.05em; }
+}

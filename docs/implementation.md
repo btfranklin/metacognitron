@@ -161,14 +161,17 @@ run again. A distinct request can proceed. The user can inspect server state and
 an outcome checked; this removes the local block without sending the request again.
 
 The browser reads real state and SSE events. It shows polygonal agent forms, light points
-inside a transparent, lit column, and links for workspace and shared-context reads and writes.
-Builder agents use cubes, researchers use octahedrons, and reviewers use dodecahedrons.
-Coordinators use icosahedrons, testers use tetrahedrons, and designers use triangular prisms.
+inside a transparent, lit column, and links for shared notes, peer transfers, and web results.
+The browser groups agents by root run ID. The journal uses recorded events.
+The optional summary service has its own expense ledger and no agent tools.
+Builders use blue shards. Researchers and coordinators use teal octahedrons.
+Reviewers and writers use purple dodecahedrons. Testers use green tetrahedrons.
+Designers use pink triangular prisms. Gold identifies the selected agent.
 Custom roles use a stable choice from these forms. Role matching ignores letter case and
 outer spaces. Each form has translucent facets, lit edges, and a soft, round core light.
-The core has a slow pulse. Its brightness and the form's color follow the agent state.
-Links start at the core. Each frame updates the link positions as agents move. Agents,
-the column, and links share one rotating group, so rotation keeps the links attached.
+The core has a slow pulse. The label shows the agent name and activity.
+Links start at the core. Each frame updates the link positions as agents move. The column stays at the
+center while the agents rotate around it.
 The column has a transparent light shell, bright end rings, and moving light bands.
 The view rotates slowly by default. Its stop and start control preserves the user's choice
 during agent updates, zoom, and camera reset. Reduced motion starts with rotation stopped.

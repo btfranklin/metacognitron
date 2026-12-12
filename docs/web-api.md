@@ -19,6 +19,7 @@ All routes use the same origin. The local server binds to loopback.
   "agents": [{"id":"agent-id","name":"Atlas","role":"Builder","status":"idle",
     "task":"","result":"","error":null,"context_tokens":0,"context_limit":24000,
     "calls":0,"cost_usd":"0.000000","unpriced_calls":0,"messages":[],"activity":"Ready"}],
+  "missions": [],
   "shared": [{"key":"plan","text":"Plan text","owner":"agent-id","revision":1,"run_id":"run-id"}],
   "expenses": {"total_usd":"0.000000","calls":0,"input_tokens":0,"output_tokens":0,
     "cached_input_tokens":0,"cache_write_tokens":0,"priced_calls":0,"unpriced_calls":0,
@@ -69,14 +70,34 @@ Agent state also includes `parent`, `run_id`, and `root_run_id` for work ownersh
 if an agent has no run. A worker's completion notice includes `result_excerpt`.
 `agent.woken` records a continuation within the same run. `team.waiting` records a held
 final result. These events describe actual agent activity.
-The `workspace.read`, `workspace.write`, `shared.read`, and `shared.write` events draw
-links between the agent and the central workspace. `context.edited` changes the agent pulse.
+The `shared.read` and `shared.write` events draw links between the agent and the
+central column. File actions appear in the agent panel and history. `context.edited` changes the agent pulse.
 Live assignments and observations draw links between the two agents. The workbench checks
 both run IDs before it draws a link.
 Do not invent costs or task results in the interface. All failures have visible error text.
 
 Shared notes retain the source `run_id`. A user note or an older note can have a null
 run ID. Model tools use the recorded run ID to import evidence after agent reuse.
+
+## Missions
+
+The `missions` field in state lists the current assignments by root run ID.
+Each item includes `id`, `task`, `agents`, `status`, `updated_at`, and `last_event_id`.
+An agent can have multiple saved runs. Use the run ID to identify an assignment.
+
+- `GET /api/missions` includes earlier assignments.
+- `GET /api/missions/{id}/history` returns `events` in descending ID order.
+  Pass `next_before` as `before` for the next page. The default `limit` is 50.
+  The maximum is 200.
+- `GET /api/missions/{id}/evidence/{event_id}` returns the event, available
+  details, and links to related records. Check `unavailable` for missing data.
+- `GET /api/missions/{id}/summary` reads the summary settings and current report.
+  `PUT` with `{"enabled":true,"model":"provider/model","max_cost_usd":"0.10"}`
+  enables summaries. Send `{"enabled":false}` to disable them.
+  `POST` with `{}` requests an update. The service checks for new activity,
+  a 30-second interval, a fixed route, and sufficient funds before each call.
+- `GET /api/summary-expenses` reports summary costs from `summary-expenses.jsonl`.
+  Agent charges stay in the original ledger.
 
 ## Evidence in activity events
 
@@ -87,7 +108,7 @@ string means the text at that position was empty.
 | Event | Evidence |
 |---|---|
 | `tool.completed` | Tool name, call ID, optional file path, artifact reference, and the first 2,000 characters of its result. |
-| `context.edited` | Accepted revision, estimated tokens, and up to 480 characters each from the old and new working text near the first change. |
+| `context.edited` | Accepted revision, estimated tokens, and up to 480 characters each from the old and new working text near the first change. The fields `change`, `removed`, and `added` describe changed lines. |
 | `model.request` | Request ID, requested model, working revision, and up to 480 characters of working text. The preview shows the latest accepted edit when its exact text appears in the request. |
 | `web.search` | Request ID, provider action and status when available, query excerpts, sources, and citations. The provider reports this evidence with its reply. The `citations` action contains only citations. |
 

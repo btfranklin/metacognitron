@@ -21,6 +21,15 @@ class Records:
             "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
             "CREATE INDEX IF NOT EXISTS events_by_run_and_kind ON events "
             "(json_extract(data, '$.payload.run_id'), json_extract(data, '$.kind'), id);"
+            "CREATE INDEX IF NOT EXISTS events_by_mission ON events "
+            "(json_extract(data, '$.payload.root_run_id'), id) "
+            "WHERE json_extract(data, '$.payload.root_run_id') IS NOT NULL;"
+            "CREATE INDEX IF NOT EXISTS events_without_mission ON events "
+            "(json_extract(data, '$.payload.run_id'), id) "
+            "WHERE json_extract(data, '$.payload.root_run_id') IS NULL;"
+            "CREATE INDEX IF NOT EXISTS assignment_events ON events "
+            "(json_extract(data, '$.payload.root_run_id'), id) "
+            "WHERE json_extract(data, '$.kind') IN ('agent.task','agent.finished','agent.cancel');"
         )
         # Existing notes keep their text and ownership. Their run is unknown.
         if "run_id" not in {row["name"] for row in self.db.execute("PRAGMA table_info(shared)")}:
@@ -57,6 +66,65 @@ class Records:
         )
         return [{**json.loads(row[1]), "id": row[0]} for row in rows]
 
+    def assignments(self, root_id: str | None) -> list[dict[str, Any]]:
+        where = "json_extract(data, '$.kind') IN ('agent.task','agent.finished','agent.cancel')"
+        where += " AND json_extract(data, '$.payload.root_run_id') IS NOT NULL"
+        if root_id is not None:
+            where += " AND json_extract(data, '$.payload.root_run_id') = ?"
+        rows = self.db.execute(
+            f"SELECT data FROM events WHERE {where} "
+            "ORDER BY json_extract(data, '$.payload.root_run_id'), id",
+            (root_id,) if root_id is not None else (),
+        )
+        return [json.loads(row[0]) for row in rows]
+
+    def unscoped_runs(self, run_id: str | None) -> list[tuple[str, str]]:
+        """Find saved runs that have no task metadata. Omit ambiguous owners."""
+        run = "json_extract(data, '$.payload.run_id')"
+        owner = "json_extract(data, '$.agent_id')"
+        where = f"{run} IS NOT NULL" if run_id is None else f"{run}=?"
+        rows = self.db.execute(
+            f"SELECT {run}, min({owner}) FROM events "
+            f"WHERE json_extract(data, '$.payload.root_run_id') IS NULL AND {where} "
+            f"GROUP BY {run} HAVING count(DISTINCT {owner})=1",
+            (run_id,) if run_id is not None else (),
+        )
+        return [(row[0], row[1]) for row in rows]
+
+    def mission_events(
+        self,
+        root_id: str,
+        runs: list[str],
+        *,
+        before: int | None = None,
+        event_id: int | None = None,
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        # Older events can have just a run ID. Never match on agent identity alone.
+        placeholders = ",".join("?" for _ in runs)
+        root = "json_extract(data, '$.payload.root_run_id')"
+        run = "json_extract(data, '$.payload.run_id')"
+        low = event_id if event_id is not None else 1
+        high = event_id if event_id is not None else (before or 2**63) - 1
+        # Merge two indexed ranges. Avoid sorting all events on each live state update.
+        rows = self.db.execute(
+            f"SELECT id,data FROM events WHERE {root}=? AND id BETWEEN ? AND ? "
+            "UNION ALL "
+            f"SELECT id,data FROM events WHERE {root} IS NULL AND {run} IN ({placeholders}) "
+            "AND id BETWEEN ? AND ? ORDER BY id DESC LIMIT ?",
+            (root_id, low, high, *runs, low, high, limit),
+        )
+        return [{**json.loads(row[1]), "id": row[0]} for row in rows]
+
+    def run_references(self, run_id: str, source_id: int) -> list[dict[str, Any]]:
+        rows = self.db.execute(
+            "SELECT id,data FROM events WHERE json_extract(data, '$.payload.run_id') = ? "
+            "AND json_extract(data, '$.kind') = 'model.request' "
+            "AND json_extract(data, '$.payload.source_event_id') = ? AND id > ? ORDER BY id",
+            (run_id, source_id, source_id),
+        )
+        return [{**json.loads(row[1]), "id": row[0]} for row in rows]
+
     def shared(self) -> list[dict[str, Any]]:
         return [dict(row) for row in self.db.execute("SELECT * FROM shared ORDER BY key")]
 
@@ -85,6 +153,12 @@ class Records:
             "revision": current + 1,
             "run_id": run_id,
         }
+
+    def setting_keys(self, prefix: str) -> list[str]:
+        rows = self.db.execute(
+            "SELECT key FROM settings WHERE substr(key, 1, length(?)) = ?", (prefix, prefix)
+        )
+        return [row[0] for row in rows]
 
     def setting(self, key: str, value: str | None = None) -> str | None:
         if value is not None:

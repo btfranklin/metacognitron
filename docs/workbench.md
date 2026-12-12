@@ -36,24 +36,53 @@ supported route. When the provider reports a completed action or returns citatio
 a light pulse goes from the teal gateway to the agent. Select a recorded source
 at the gateway to open its page. The expense log includes the search charge.
 
-The shared context column stands at the center of the turntable. Agents orbit around it.
-The column shows up to seven saved notes as lit shelves. A published
-note lights its shelf and shows an excerpt. Select the **Shared context** readout
-to open the team's notes or go to the note shown in the excerpt.
-Select a floating excerpt or **Evidence** to open the evidence desk. Select
-**Cross-section** to inspect the layers in the selected agent. On the projected layers,
-use the arrow to open that record in the evidence desk. These views show
-recorded tool output, changes to working context, and an excerpt from a later model
-request when available. In the desk, a colored line links records when the harness
-verifies that one record uses another. Select **Before edit** to see what an edit
-replaced. Select **Pin** to hold the evidence while the run continues.
-Select **Orbit** or press Escape to return to the team. Use **Agent details** to show or
-hide the side panel. It gives access to the result, full context, and saved outputs.
+## Follow a mission
+
+**Orbit** shows one assignment and its workers. Select the task title to change
+missions. The alert beside the title tells you if another mission needs attention.
+Use **Team** to select an agent or add one. You can drag the view left or right.
+The rotation control stops the view. It does not pause an agent.
+
+Select an agent or its label to see its current action, working context, and
+recent messages to the team. Select a change to inspect the saved text.
+Open **Details** for the task, result, model, costs, full context, and artifacts.
+Select **Shared notes** at the center of the turntable to open the full project
+board. The column highlights notes from the selected mission and dims other notes.
+
+The **Mission journal** shows up to three recent changes. Select an entry to
+inspect its record. **History** includes earlier assignments. Select a mission
+and filter by agent or event type. Select **All events** for individual model
+calls and tool operations. Load older records to extend the filter.
+
+**Evidence** shows the selected run. Use **Cross-section** to inspect its layers.
+Select an arrow to open a record at the evidence desk. A link shows where the
+harness found matching text or a URL. Select **Before edit** to see what changed.
+Use **Pin** to hold the view during updates. Select **Orbit** or press Escape to
+return to the team.
+
+## Optional summaries
+
+By default, the workbench describes recorded events without a model call.
+In **Settings**, select **Mission summaries** to enable summaries for the
+selected mission. Choose a fixed model and a separate limit in US dollars.
+The provider receives short excerpts of the assignment, actions, notes, and
+results. Check that you can share this information with that provider.
+
+While you watch the mission, the service can request a new summary after a
+significant change, at most once every 30 seconds. Select the numbered links
+beside **AI summary** to inspect the cited events. A citation identifies a
+record. Check the record before you rely on the interpretation.
+
+If the summary is unavailable, the workbench shows recorded activity.
+An unknown cost stops further summary calls. **Settings** → **Expenses** shows
+summary costs separately. Summary requests do not use the agent budget.
+
+## Team controls
 
 Agents see the current team and assigned work in each request. They can assign useful parts
 to available peers, exchange messages, and share findings. Existing agents are used before
 new workers are created. An assignment, message, or result sends a pulse between the two agents
-and shows a short excerpt in the orbit view. Select the excerpt to read the full transfer in **Events**.
+and shows a short excerpt in the orbit view. Select the excerpt to inspect the full transfer.
 A coordinator waits for its workers and checks their results.
 A message within the same task can let a completed agent continue under its existing limits.
 Idle agents need an assignment. Paused and cancelled tasks do not start from peer messages.
@@ -128,7 +157,8 @@ The service saves local state in `.metacognitron/`:
 
 ```text
 swarm.sqlite                    agents, shared context, UI events, and workspace settings
-expenses.jsonl                  per-call token use, rate source, and estimated cost
+expenses.jsonl                  agent token use, rate source, and estimated cost
+summary-expenses.jsonl          separate charges for optional summaries
 runs/<run-id>/events.jsonl       original requests, replies, actions, and context edits
 runs/<run-id>/artifacts/         complete saved outputs, addressed by content hash
 runs/<run-id>/checkpoints/       context, host rules, action references, and log position
@@ -137,7 +167,8 @@ runs/<run-id>/checkpoints/       context, host rules, action references, and log
 Expense totals use direct-provider token estimates and charges from OpenRouter receipts.
 The log includes cached input and cache writes. Unknown usage or prices remain unknown.
 An unknown provider outcome stops further spending until the records can be checked.
-Use the **Costs** panel or `/api/expenses.csv` to inspect or export records.
+Use **Settings** → **Expenses** to inspect charges. The CSV export at `/api/expenses.csv`
+includes only agent calls.
 See [the rate table](../src/metacognitron/core/rates.json) and [OpenAI pricing](https://developers.openai.com/api/docs/pricing).
 
 The defaults are eight agents, 24,000 tokens per request including output reserve,

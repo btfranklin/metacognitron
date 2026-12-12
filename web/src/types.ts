@@ -4,6 +4,7 @@ export interface RunOptions { model: string; web_search: boolean; max_calls: num
 export interface TaskModel { id: string; route: string | null; web_search: boolean }
 export interface TaskOptions { default_model: string; models: TaskModel[]; max_calls: number; max_cost_usd: string }
 export interface Agent {
+  root_run_id?: string | null; root_task?: string | null; parent?: string | null;
   run_options?: RunOptions;
   id: string; run_id?: string | null; name: string; role: string; model?: string; status: AgentStatus; task: string; result: string;
   error: string | null; context_tokens: number; context_limit: number; calls: number;
@@ -13,6 +14,7 @@ export interface SharedEntry { key: string; text: string; owner: string | null; 
 export interface SwarmEvent { id: number; kind: string; agent_id: string | null; time: string; text: string; payload: Record<string, unknown> }
 export interface ExpenseSummary { total_usd: string; calls: number; input_tokens: number; output_tokens: number; cached_input_tokens: number; unpriced_calls: number }
 export interface SwarmState {
+  missions?: Mission[];
   task_options?: TaskOptions;
   workspace: string; model: string; routing_policy: string; provider_ready: boolean; allow_shell: boolean;
   agents: Agent[]; shared: SharedEntry[]; expenses: ExpenseSummary; events: SwarmEvent[];
@@ -21,3 +23,12 @@ export interface SwarmState {
 export interface AgentContext { protected: string; working: string; revision: number; artifacts: string[] }
 export interface ExpenseRecord { [key: string]: unknown }
 export interface ExpensesResponse { summary: ExpenseSummary; records: ExpenseRecord[] }
+
+export interface Mission {
+  id: string;
+  task: string;
+  agents: (Pick<Agent, 'id' | 'name' | 'role' | 'task' | 'status' | 'model'> & {run_id: string})[];
+  status: string;
+  updated_at: string;
+  last_event_id: number;
+}
