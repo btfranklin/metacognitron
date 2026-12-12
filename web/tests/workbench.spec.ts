@@ -2,6 +2,7 @@ import { test as base, expect } from '@playwright/test';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
+import { disableWebGL } from './disable-webgl';
 
 const projectRoot = fileURLToPath(new URL('../..', import.meta.url));
 const python = execFileSync('pdm', ['info', '--python'], { cwd: projectRoot, encoding: 'utf8' }).trim();
@@ -157,6 +158,7 @@ test('artifact pages use server cursors and preserve astral characters once', as
 });
 
 test('a dropped response is retained across reload and permits a distinct request', async ({ page, server, request }) => {
+  await page.addInitScript(disableWebGL);
   let submitted = 0;
   await page.route('**/api/agents', async (route) => {
     submitted++;
@@ -237,6 +239,7 @@ test('reduced motion stops rotation and preserves the explicit rotation control'
 
 for (const saved of ['["create-agent"]', '{"interrupted":']) {
   test(`incomplete saved records remain visible until inspection: ${saved}`, async ({ page, server }) => {
+    await page.addInitScript(disableWebGL);
     await page.goto(server);
     await page.evaluate((raw) => localStorage.setItem('metacognitron.unknown-actions', raw), saved);
     await page.reload();

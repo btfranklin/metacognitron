@@ -8,6 +8,7 @@ import { resolvePaneTop } from '../src/orbit-readout-placement';
 import type { SharedEntry, SwarmEvent } from '../src/types';
 import { reportsWebReturn } from '../src/web-gateway';
 import { SharedShelves } from '../src/shared-shelves';
+import { disableWebGL } from './disable-webgl';
 
 const dist = join(dirname(fileURLToPath(import.meta.url)), '../dist');
 const state = {
@@ -18,7 +19,8 @@ const state = {
 };
 
 async function openWorkbench(page: Page, withoutWebGL = false, snapshot = state, beforeSnapshot?: () => Promise<void>): Promise<void> {
-  await page.addInitScript((disableWebGL: boolean) => {
+  if (withoutWebGL) await page.addInitScript(disableWebGL);
+  await page.addInitScript(() => {
     class EvidenceEvents extends EventTarget {
       static OPEN = 1;
       readyState = 1;
@@ -26,13 +28,7 @@ async function openWorkbench(page: Page, withoutWebGL = false, snapshot = state,
       close() { /* The fixture has no network connection. */ }
     }
     Object.assign(window, { EventSource: EvidenceEvents });
-    if (disableWebGL) {
-      const getContext = HTMLCanvasElement.prototype.getContext;
-      HTMLCanvasElement.prototype.getContext = function (kind: string, ...args: unknown[]) {
-        return kind.startsWith('webgl') ? null : Reflect.apply(getContext, this, [kind, ...args]);
-      } as typeof getContext;
-    }
-  }, withoutWebGL);
+  });
   await page.route('http://workbench.test/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/state') {
