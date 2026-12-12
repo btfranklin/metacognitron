@@ -1,45 +1,16 @@
 """Select a shortlist and record its provider usage."""
 
+import asyncio
 import json
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from importlib.resources import files
 from time import monotonic
 from typing import Any
 
-import yaml
+from metacognitron.core import Engine, ModelReply, Usage
 
-from metacognitron.core import ModelReply, Usage
-
+from .budget import BudgetedProvider
 from .routing import ModelRoutes
-
-
-def load_profiles(routes: ModelRoutes) -> dict[str, str]:
-    path = routes.settings.model_catalog or files("metacognitron.swarm").joinpath(
-        "model-catalog.yaml"
-    )
-    catalog = yaml.safe_load(path.read_text(encoding="utf-8"))
-    profiles = {}
-    for model in routes.candidates:
-        provider, name = model.split("/", 1)
-        try:
-            entry = catalog[provider][name]
-            description = entry["use_when"]
-            evidence = entry["evidence"]
-            reviewed = entry["reviewed_on"]
-            if not (
-                isinstance(description, str)
-                and description.strip()
-                and isinstance(evidence, list)
-                and evidence
-                and all(isinstance(url, str) and url.startswith("https://") for url in evidence)
-                and isinstance(reviewed, str)
-                and reviewed.strip()
-            ):
-                raise ValueError
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError(f"Add a valid catalog profile for {model}.") from exc
-        profiles[model] = description
-    return profiles
 
 
 @dataclass
@@ -246,3 +217,141 @@ def selection_reply_event(request_id: str, reply: ModelReply) -> dict[str, Any]:
         "service_tier": reply.service_tier,
         "raw_usage": reply.raw_usage,
     }
+
+
+async def select_worker(
+    routes: ModelRoutes, engine: Engine, task: str, request_id: str, team: dict[str, Any]
+) -> str:
+    """Select once for this delegation and charge the coordinator for selection."""
+    store = engine.store
+    events = [
+        event for event in store.events() if event["payload"].get("request_id") == request_id
+    ]
+    for event in events:
+        if event["kind"] == "worker_model_selected":
+            return str(event["payload"]["model"])
+    saved = next(
+        (event["payload"] for event in events if event["kind"] == "selection_reply"), None
+    )
+    if saved is None and any(event["kind"] == "selection_request" for event in events):
+        raise ValueError("The previous selection outcome is unknown. Inspect the expense log.")
+
+    budget = engine.provider
+    if not isinstance(budget, BudgetedProvider):
+        raise ValueError("Worker selection requires a team budget.")
+    prompts = files("metacognitron.swarm").joinpath("prompts")
+    preview = replace(
+        engine._model_request(),
+        input=[
+            {
+                "role": "user",
+                "content": json.dumps(
+                    {
+                        "task": engine.context.task,
+                        "assignment": task,
+                        "constraints": engine.context.constraints,
+                        "team": team,
+                        "delegation_rules": prompts.joinpath("delegated-agent.md").read_text(),
+                    }
+                ),
+            }
+        ],
+    )
+    outputs = engine.limits.output_tokens
+    inputs = engine.request_token_estimate(preview) - outputs
+    quotes = {}
+    available = min(engine.limits.max_cost_usd, budget.swarm_budget())
+    for model in routes.candidates:
+        context_limit = routes.catalog[model].context_tokens
+        if not routes.route(model):
+            continue
+        if inputs + outputs > min(context_limit, engine.limits.context_tokens):
+            continue
+        search_route = routes.search_route(model)
+        if engine.web_search and search_route is None:
+            continue
+        price = routes.quote(model, engine.ledger, inputs, outputs)
+        if engine.web_search and search_route is not None:
+            price += engine.ledger.web_search_reserve(search_route, model, inputs, outputs)
+        if price <= available:
+            quotes[model] = price
+    if not quotes:
+        if engine.web_search:
+            raise ValueError("No worker model meets the hosted search and run limits.")
+        raise ValueError("No worker model meets the credential, context, and budget limits.")
+
+    if saved:
+        raw = saved["raw_usage"]
+    elif len(quotes) == 1:
+        raw = {"shortlist": list(quotes), "elapsed_seconds": 0, "error": None}
+    else:
+        request = SelectionRequest.build(
+            routes, task, {model: routes.catalog[model].use_when for model in quotes}
+        )
+        bound = len(json.dumps(request.body, ensure_ascii=False).encode()) + 512
+        reserve = engine.ledger.estimate(
+            request.rate_model, Usage(bound, request.output_tokens, cache_write_tokens=bound)
+        )
+        if reserve is None:
+            raise ValueError("The selector has no verified price.")
+        async with budget.reserve(reserve):
+            store.append(
+                "selection_request",
+                {
+                    "request_id": request_id,
+                    "model": request.rate_model,
+                    "kind": "selection",
+                    "route": request.route,
+                    "eligible": list(quotes),
+                },
+            )
+            try:
+                reply = await request.complete(routes, request_id)
+            except (Exception, asyncio.CancelledError) as exc:
+                engine.ledger.record_unknown(
+                    engine.run_id,
+                    engine.agent_id,
+                    request_id,
+                    request.rate_model,
+                    "Selector request stopped before usage was verified.",
+                    request_id,
+                    kind="selection",
+                    route=request.route,
+                )
+                if isinstance(exc, asyncio.CancelledError):
+                    raise
+                raise ValueError("Selector request failed. Inspect the expense log.") from exc
+            store.append("selection_reply", selection_reply_event(request_id, reply))
+            engine.ledger.record(engine.run_id, engine.agent_id, reply, request_id)
+        raw = reply.raw_usage or {}
+
+    if raw["error"]:
+        raise ValueError(raw["error"])
+    if not raw["shortlist"]:
+        raise ValueError("The selector found no suitable model for this assignment.")
+    available = min(engine.limits.max_cost_usd, budget.swarm_budget())
+    shortlist = [
+        model for model in quotes if model in raw["shortlist"] and quotes[model] <= available
+    ]
+    if not shortlist:
+        raise ValueError("No shortlisted model meets the assignment and remaining budget.")
+    model = min(shortlist, key=quotes.__getitem__)
+    charge = next(
+        (row["cost_usd"] for row in engine.ledger.records() if row["request_id"] == request_id),
+        "0",
+    )
+    store.append(
+        "worker_model_selected",
+        {
+            "request_id": request_id,
+            "model": model,
+            "shortlist": raw["shortlist"],
+            "eligible": list(quotes),
+            "estimated_input_tokens": inputs,
+            "output_allowance": outputs,
+            "estimated_costs_usd": {key: str(value) for key, value in quotes.items()},
+            "selector_cost_usd": charge,
+            "elapsed_seconds": raw["elapsed_seconds"],
+        },
+    )
+    return model

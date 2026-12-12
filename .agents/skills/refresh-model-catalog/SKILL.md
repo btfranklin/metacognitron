@@ -57,9 +57,10 @@ For a named model, route, or price correction, read the affected catalog and rat
 
 ## Apply and verify the refresh
 
-- Update the catalog, the default candidates and lead model in settings, the limits
-  in [routing](../../../src/metacognitron/swarm/routing.py), and the
-  [rate table](../../../src/metacognitron/core/rates.json) together. Update tracked example settings
+- Update the catalog and [rate table](../../../src/metacognitron/core/rates.json) together.
+  The catalog defines the default candidates. Set `context_tokens` and `search_routes` for
+  each profile. Verify hosted search on each listed route. Use an empty list if no route
+  supports it. Check the lead model in settings. Update tracked example settings
   and affected tests. Preserve direct-key preference and stable model IDs for
   existing workers. Retain a retired rate when existing records, checkpoints, or
   ledger recovery still need it.

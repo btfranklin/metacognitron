@@ -3,23 +3,22 @@
 import asyncio
 import json
 from collections.abc import Callable
-from contextlib import asynccontextmanager
 from copy import deepcopy
-from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from importlib.resources import files
 from typing import Any
 from uuid import uuid4
 
-from metacognitron.core import Engine, ExpenseLedger, Limits, ModelRequest, RunStore, Usage
+from metacognitron.core import Engine, ExpenseLedger, Limits, RunStore
 from metacognitron.core.engine import RunLimitError
 from metacognitron.core.provider import ToolSet
 
+from .budget import BudgetedProvider
 from .evidence import search_sources, source_match
 from .records import Records
-from .routing import AUTO_CODE, WORKER_CONTEXT, ModelRoutes, canonical
-from .selection import SelectionRequest, load_profiles, selection_reply_event
+from .routing import AUTO_CODE, ModelRoutes, canonical
+from .selection import select_worker
 from .settings import Settings
 from .tools import CodingTools, TeamTools
 
@@ -29,96 +28,6 @@ AVAILABLE = {"idle", "completed"}
 
 def now() -> str:
     return datetime.now(UTC).isoformat()
-
-
-class BudgetedProvider:
-    def __init__(self, swarm: "Swarm", provider: Any, agent_id: str, run_id: str):
-        self.swarm, self.provider, self.agent_id, self.run_id = swarm, provider, agent_id, run_id
-
-    def search_route(self, model: str) -> str | None:
-        return self.swarm._search_route(model)
-
-    def swarm_budget(self) -> Decimal:
-        total = self.swarm.ledger.summary()
-        if total["unpriced_calls"]:
-            raise RunLimitError("A request has unknown cost. Inspect the expense log first.")
-        return (
-            self.swarm.settings.swarm_budget - Decimal(total["total_usd"]) - self.swarm.reserved_usd
-        )
-
-    def available_budget(self) -> Decimal:
-        available = self.swarm_budget()
-        run = self.swarm.ledger.summary(run_id=self.run_id)
-        engine = self.swarm.engines.get(self.agent_id)
-        cap = self.swarm.settings.agent_budget
-        if engine and engine.run_id == self.run_id:
-            cap = min(cap, engine.limits.max_cost_usd)
-        return min(available, cap - Decimal(run["total_usd"]))
-
-    @asynccontextmanager
-    async def reserve(self, amount: Decimal):
-        async with self.swarm.budget_lock:
-            if amount > self.available_budget():
-                raise RunLimitError("The next request could exceed the cost budget.")
-            self.swarm.reserved_usd += amount
-        try:
-            yield
-        finally:
-            async with self.swarm.budget_lock:
-                self.swarm.reserved_usd -= amount
-
-    async def complete(self, request: ModelRequest) -> Any:
-        input_bound = (
-            len(
-                json.dumps(
-                    {
-                        "instructions": request.instructions,
-                        "input": request.input,
-                        "tools": request.tools,
-                    },
-                    ensure_ascii=False,
-                ).encode()
-            )
-            + 512
-        )
-        ledger = self.swarm.ledger
-        if isinstance(self.provider, ModelRoutes):
-            reserve = self.provider.quote(
-                request.model, ledger, input_bound, request.max_output_tokens
-            )
-        else:
-            quotes = [
-                ledger.estimate(
-                    request.model,
-                    Usage(input_bound, request.max_output_tokens, cache_write_tokens=w),
-                )
-                for w in (0, input_bound)
-            ]
-            if None in quotes:
-                raise RunLimitError(
-                    "This model has no verified price. Add a rate before running it."
-                )
-            reserve = max(q for q in quotes if q is not None)
-        if request.web_search:
-            route = self.search_route(request.model)
-            if route is None:
-                raise RunLimitError(f"Hosted web search is unavailable for {request.model}.")
-            try:
-                reserve += ledger.web_search_reserve(
-                    route, request.model, input_bound, request.max_output_tokens
-                )
-            except ValueError as exc:
-                raise RunLimitError(str(exc)) from exc
-        async with self.reserve(reserve):
-            if isinstance(self.provider, ModelRoutes):
-                reply = await self.provider.dispatch(request, self.run_id, ledger)
-            else:
-                reply = await self.provider.complete(request)
-            engine = self.swarm.engines[self.agent_id]
-            ledger.record(
-                self.run_id, self.agent_id, reply, request_id=f"{self.run_id}:{engine.calls_used}"
-            )
-            return reply
 
 
 class Swarm:
@@ -342,7 +251,9 @@ class Swarm:
             agent = self._new_agent(name, "Worker")
             if isinstance(self.provider, ModelRoutes):
                 try:
-                    agent["worker_model"] = await self._select_worker(engine, task, delegation_id)
+                    agent["worker_model"] = await select_worker(
+                        self.provider, engine, task, delegation_id, self.team(sender_id)
+                    )
                 except RunLimitError as exc:
                     raise ValueError(str(exc)) from exc
             else:
@@ -366,141 +277,6 @@ class Swarm:
                 self.engines.pop(agent["id"], None)
                 self.pause_signals.pop(agent["id"], None)
             raise
-
-    async def _select_worker(self, engine: Engine, task: str, request_id: str) -> str:
-        routes = self.provider
-        assert isinstance(routes, ModelRoutes)
-        store = engine.store
-        events = [
-            event for event in store.events() if event["payload"].get("request_id") == request_id
-        ]
-        for event in events:
-            if event["kind"] == "worker_model_selected":
-                return str(event["payload"]["model"])
-        saved = next(
-            (event["payload"] for event in events if event["kind"] == "selection_reply"), None
-        )
-        if saved is None and any(event["kind"] == "selection_request" for event in events):
-            raise ValueError("The previous selection outcome is unknown. Inspect the expense log.")
-
-        budget = BudgetedProvider(self, routes, engine.agent_id, engine.run_id)
-        prompts = files("metacognitron.swarm").joinpath("prompts")
-        preview = replace(
-            engine._model_request(),
-            input=[
-                {
-                    "role": "user",
-                    "content": json.dumps(
-                        {
-                            "task": engine.context.task,
-                            "assignment": task,
-                            "constraints": engine.context.constraints,
-                            "team": self.team(engine.agent_id),
-                            "delegation_rules": prompts.joinpath("delegated-agent.md").read_text(),
-                        }
-                    ),
-                }
-            ],
-        )
-        outputs = engine.limits.output_tokens
-        inputs = engine.request_token_estimate(preview) - outputs
-        profiles = load_profiles(routes)
-        quotes = {}
-        available = min(engine.limits.max_cost_usd, budget.swarm_budget())
-        for model in profiles:
-            context_limit = WORKER_CONTEXT.get(model)
-            if not context_limit or not routes.route(model):
-                continue
-            if inputs + outputs > min(context_limit, engine.limits.context_tokens):
-                continue
-            search_route = routes.search_route(model)
-            if engine.web_search and search_route is None:
-                continue
-            price = routes.quote(model, self.ledger, inputs, outputs)
-            if engine.web_search and search_route is not None:
-                price += self.ledger.web_search_reserve(search_route, model, inputs, outputs)
-            if price <= available:
-                quotes[model] = price
-        if not quotes:
-            if engine.web_search:
-                raise ValueError("No worker model meets the hosted search and run limits.")
-            raise ValueError("No worker model meets the credential, context, and budget limits.")
-
-        if saved:
-            raw = saved["raw_usage"]
-        elif len(quotes) == 1:
-            raw = {"shortlist": list(quotes), "elapsed_seconds": 0, "error": None}
-        else:
-            request = SelectionRequest.build(
-                routes, task, {model: profiles[model] for model in quotes}
-            )
-            bound = len(json.dumps(request.body, ensure_ascii=False).encode()) + 512
-            reserve = self.ledger.estimate(
-                request.rate_model, Usage(bound, request.output_tokens, cache_write_tokens=bound)
-            )
-            if reserve is None:
-                raise ValueError("The selector has no verified price.")
-            async with budget.reserve(reserve):
-                store.append(
-                    "selection_request",
-                    {
-                        "request_id": request_id,
-                        "model": request.rate_model,
-                        "kind": "selection",
-                        "route": request.route,
-                        "eligible": list(quotes),
-                    },
-                )
-                try:
-                    reply = await request.complete(routes, request_id)
-                except (Exception, asyncio.CancelledError) as exc:
-                    self.ledger.record_unknown(
-                        engine.run_id,
-                        engine.agent_id,
-                        request_id,
-                        request.rate_model,
-                        "Selector request stopped before usage was verified.",
-                        request_id,
-                        kind="selection",
-                        route=request.route,
-                    )
-                    if isinstance(exc, asyncio.CancelledError):
-                        raise
-                    raise ValueError("Selector request failed. Inspect the expense log.") from exc
-                store.append("selection_reply", selection_reply_event(request_id, reply))
-                self.ledger.record(engine.run_id, engine.agent_id, reply, request_id)
-            raw = reply.raw_usage or {}
-
-        if raw["error"]:
-            raise ValueError(raw["error"])
-        if not raw["shortlist"]:
-            raise ValueError("The selector found no suitable model for this assignment.")
-        available = min(engine.limits.max_cost_usd, budget.swarm_budget())
-        shortlist = [
-            model for model in quotes if model in raw["shortlist"] and quotes[model] <= available
-        ]
-        if not shortlist:
-            raise ValueError("No shortlisted model meets the assignment and remaining budget.")
-        model = min(shortlist, key=quotes.__getitem__)
-        charge = next(
-            (row["cost_usd"] for row in self.ledger.records() if row["request_id"] == request_id),
-            "0",
-        )
-        store.append(
-            "worker_model_selected",
-            {
-                "request_id": request_id,
-                "model": model,
-                "shortlist": raw["shortlist"],
-                "eligible": list(quotes),
-                "estimated_input_tokens": inputs,
-                "output_allowance": outputs,
-                "estimated_costs_usd": {key: str(value) for key, value in quotes.items()},
-                "selector_cost_usd": charge,
-                "elapsed_seconds": raw["elapsed_seconds"],
-            },
-        )
-        return model
 
     def _pending_children(self, agent_id: str) -> list[dict[str, Any]]:
         agent = self.get_agent(agent_id)
@@ -600,7 +376,10 @@ class Swarm:
                 models.append(
                     {"id": model, "route": route, "web_search": bool(self._search_route(model))}
                 )
-        elif self.provider is not None and self.ledger.model_rates(default) is not None:
+        elif (
+            self.provider is not None
+            and self.ledger.model_rates(default.split("/", 1)[-1]) is not None
+        ):
             models.append(
                 {
                     "id": default,
@@ -622,7 +401,28 @@ class Swarm:
             or self._default_model()
         )
 
+    def _workspace_scope(self) -> dict[str, Any] | None:
+        if self.tools_for_agent is not None:
+            return None
+        return {
+            "path": str(self.settings.workspace.resolve()),
+            "allow_shell": self.settings.allow_shell,
+        }
+
+    def _check_workspace(self, agent: dict[str, Any]) -> None:
+        if "run_workspace" not in agent:
+            raise ValueError("This run has no saved workspace settings. Start a new task.")
+        if agent["run_workspace"] != self._workspace_scope():
+            raise ValueError(
+                "The workspace or shell permission differs from this run. "
+                "Restore the original settings or start a new task."
+            )
+
     def _engine(self, agent: dict[str, Any], resume: bool = False) -> Engine:
+        if resume:
+            self._check_workspace(agent)
+        else:
+            agent["run_workspace"] = self._workspace_scope()
         run_id = agent["run_id"]
         store = RunStore(self.settings.state_dir / "runs" / run_id)
         budgeted = BudgetedProvider(self, self.provider, agent["id"], run_id)
@@ -644,7 +444,9 @@ class Swarm:
             "limits": self._limits(options),
             "model": self.agent_model(agent),
             "on_event": lambda kind, payload: self._engine_event(agent["id"], kind, payload),
-            "request_observations": lambda: json.dumps(self.team(agent["id"])),
+            "request_observations": lambda: json.dumps(
+                self.team(agent["id"]), ensure_ascii=False
+            ),
             "completion_guard": lambda: self._completion_guard(agent["id"]),
         }
         engine = (
@@ -735,7 +537,10 @@ class Swarm:
             root_run_id=coordinator["root_run_id"] if coordinator else run_id,
             run_options=options,
             activity="Starting task",
-            task_message_start=len(agent["messages"]),
+            run_corrections=[
+                *(coordinator["run_corrections"] if coordinator else []),
+                *agent.pop("pending_user_messages", []),
+            ],
             root_task=(coordinator.get("root_task") or coordinator["task"])
             if coordinator else None,
         )
@@ -753,9 +558,8 @@ class Swarm:
                 .read_text()
                 .format(parent=parent, task=text)
             )
-            for message in coordinator["messages"][coordinator.get("task_message_start", 0) :]:
-                if message["role"] == "user" and message["text"] != agent["root_task"]:
-                    engine.steer(message["text"])
+        for correction in agent["run_corrections"]:
+            engine.steer(correction)
         engine.save_checkpoint()
         self.records.save_agent(agent)
         previous.pop("pending_user_messages", None)
@@ -810,6 +614,7 @@ class Swarm:
         if not same_task and not agent.get("pending_user_messages"):
             return
         try:
+            self._check_workspace(agent)
             engine = self.engines.get(agent_id) or self._engine(agent, resume=True)
         except ValueError as exc:
             agent.update(status="blocked", error=str(exc), activity="Continuation needs inspection")
@@ -839,6 +644,9 @@ class Swarm:
     def send_user_message(self, agent_id: str, text: str) -> None:
         self._validate_message(text)
         agent = self.get_agent(agent_id)
+        if agent["status"] in ACTIVE | {"paused", "completed"}:
+            self._check_workspace(agent)
+            agent["run_corrections"].append(text)
         agent["messages"].append({"role": "user", "text": text, "time": now()})
         engine = self.engines.get(agent_id)
         if engine is not None and not engine.done:
@@ -928,7 +736,7 @@ class Swarm:
                 for observation in agent["observations"]:
                     engine.context.working += "\n\n" + files("metacognitron.swarm").joinpath(
                         "prompts/peer-observation.md"
-                    ).read_text().format(observation=json.dumps(observation))
+                    ).read_text().format(observation=json.dumps(observation, ensure_ascii=False))
                     engine.context.revision += 1
                 agent["observations"] = []
                 self.set_activity(agent_id, "thinking", "Requesting model action")
@@ -978,21 +786,32 @@ class Swarm:
             self.emit("agent.finished", agent_id, agent["activity"])
             parent = agent.get("parent")
             if parent and not self.closing:
-                self.send_peer_observation(
-                    parent,
-                    json.dumps(
-                        {
-                            "agent_id": agent_id,
-                            "run_id": agent["run_id"],
-                            "status": agent["status"],
-                            "task": agent["task"],
-                            "result": agent["result"],
-                            "error": agent["error"],
-                        }
-                    ),
-                    sender=agent_id,
-                    result_excerpt=(agent["result"] or agent["error"] or agent["activity"])[:320],
-                )
+                self._report_to_parent(parent, agent, engine.store)
+
+    def _report_to_parent(self, parent: str, agent: dict[str, Any], store: RunStore) -> None:
+        report = {
+            "agent_id": agent["id"],
+            "run_id": agent["run_id"],
+            "status": agent["status"],
+            "task": agent["task"],
+            "result": agent["result"],
+            "error": agent["error"],
+        }
+        text = json.dumps(report, ensure_ascii=False)
+        excerpt = (agent["result"] or agent["error"] or agent["activity"])[:320]
+        if len(text.encode()) > 4000:
+            # Keep the notification small. The parent can import the complete report.
+            text = json.dumps(
+                {
+                    "agent_id": agent["id"],
+                    "run_id": agent["run_id"],
+                    "status": agent["status"],
+                    "excerpt": excerpt,
+                    "report_artifact": store.save_artifact(text),
+                },
+                ensure_ascii=False,
+            )
+        self.send_peer_observation(parent, text, sender=agent["id"], result_excerpt=excerpt)
 
     def source_evidence(self, run_id: str, text: str) -> dict[str, Any]:
         for event in self.records.run_events(run_id, ("web.search", "tool.completed")):
@@ -1223,7 +1042,7 @@ class Swarm:
     def workspace(self, path: str, allow_shell: bool) -> None:
         from pathlib import Path
 
-        if any(agent["status"] in ACTIVE | {"paused"} for agent in self.agents.values()):
+        if any(self._has_task(agent_id) for agent_id in self.agents):
             raise ValueError("Stop all tasks before changing the workspace or shell permission.")
         target = Path(path).expanduser().resolve()
         if not target.is_dir() or target == Path("/") or target == Path.home():

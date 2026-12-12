@@ -85,9 +85,12 @@ actual receipt and artifact hash. It does not reserve a temporary full-size tool
 Observation fitting builds one request and adjusts its result preview in place.
 
 Checkpoints save host rules, protected and working context, the current native exchange,
-counts, elapsed time, action-result references, and the log position. Large results stay in
+counts, elapsed time, run limits, action-result references, and the log position. Large results stay in
 the artifact store. Resume checks run and agent identity and recovers later user corrections.
-A completed call ID returns its saved result. An unknown outcome is never run again.
+A repeated call ID must have the same tool name and arguments to retrieve the saved result.
+The engine stops if the ID has a different meaning. It never repeats an action with an unknown outcome.
+The store updates the event count and action index after each append. It reads the log again
+if another writer changes the file. Each run needs one writer.
 Newer action or response state beyond a checkpoint stops resume so it cannot restore stale state.
 At startup, the swarm reconciles requests from every saved run with the expense ledger.
 A request with no saved outcome adds an unknown cost record and prevents new spending.
@@ -103,7 +106,7 @@ are included. Counts remain estimates; actual API usage is stored separately.
 
 Agents run separate asynchronous engines. A shared SQLite board checks ownership and revision.
 Workspace writes and commands share one lock. Exact writes check prior contents. Patches
-validate every hunk before writing. Other programs that edit these files do not use this lock.
+must match each block of complete lines exactly once before writing. Other programs that edit these files do not use this lock.
 
 Each request includes a current team snapshot with agent IDs, roles, availability, assigned
 tasks, results, and shared-note previews. Long fields have explicit truncation flags.

@@ -357,7 +357,7 @@ async def _run_trial(
         status=status,
         stop_reason=engine.stop_reason,
         score=score.score,
-        success=score.success,
+        success=score.success and status == "completed",
         exact_retention=exact_retention,
         expected_facts_found=facts_found,
         expected_facts_total=fact_total,
@@ -651,6 +651,8 @@ def _summarize_treatments(
         violations = sum(bool(result.constraint_violations) for result in rows) / len(rows)
         mean_cost = sum(known_costs, Decimal("0")) / len(rows) if all_costs_known else None
         reasons = []
+        if any(row.status != "completed" for row in rows):
+            reasons.append("one or more runs stopped before completion")
         if mean_score < thresholds.minimum_mean_score:
             reasons.append("mean score below threshold")
         if success_rate < thresholds.minimum_success_rate:

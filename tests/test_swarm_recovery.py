@@ -211,3 +211,108 @@ def test_existing_shared_notes_keep_unknown_source_run(tmp_path):
         assert records.shared()[0]["run_id"] == "new-run"
     finally:
         records.close()
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("change", ["workspace", "shell"])
+async def test_follow_up_requires_original_workspace_and_permissions(tmp_path, restart, change):
+    provider = Provider()
+    swarm = Swarm(settings(tmp_path), provider)
+    agent_id = swarm.create_agent("Agent", "Builder")["id"]
+    swarm.start_task(agent_id, "Original task")
+    await finish(swarm, agent_id)
+    other = tmp_path / "other"
+    other.mkdir()
+    path = other if change == "workspace" else swarm.settings.workspace
+    swarm.workspace(str(path), change == "shell")
+    if restart:
+        await swarm.close()
+        swarm = Swarm(settings(tmp_path), provider)
+    agent = swarm.get_agent(agent_id)
+    messages = list(agent["messages"])
+    with pytest.raises(ValueError, match="workspace"):
+        swarm.send_user_message(agent_id, "Continue with old files.")
+    assert agent["messages"] == messages
+    assert len(provider.requests) == 1
+    swarm.start_task(agent_id, "New task")
+    await finish(swarm, agent_id)
+    assert len(provider.requests) == 2
+    assert "Continue with old files" not in json.dumps(provider.requests[-1].input)
+    await swarm.close()
+
+
+async def test_nested_assignments_inherit_corrections_once(tmp_path):
+    swarm = Swarm(settings(tmp_path), Provider())
+    lead, peer, child = [swarm.create_agent(name, "Builder")["id"] for name in ("A", "B", "C")]
+    try:
+        swarm.send_user_message(lead, "Keep 123.")
+        swarm.start_task(lead, "Check files")
+        swarm.send_user_message(lead, "Use 456.")
+        swarm.assign_task(lead, peer, "Check the first directory")
+        swarm.send_user_message(peer, "Skip 789.")
+        swarm.assign_task(peer, child, "Check a file")
+        swarm.send_user_message(lead, "Report 101.")
+        context = swarm.engines[child].context.protected_text
+        for text in ("Keep 123.", "Use 456.", "Skip 789.", "Report 101."):
+            assert context.count(text) == 1
+        assert "Skip 789." not in swarm.engines[lead].context.protected_text
+        await finish(swarm, lead)
+        assert swarm.get_agent(lead)["status"] == "completed"
+    finally:
+        await swarm.close()
+
+
+async def test_long_worker_report_can_be_read_by_the_coordinator(tmp_path):
+    release = asyncio.Event()
+    result = "🦊" * 25000
+
+    class LargeReply(Provider):
+        async def complete(self, request):
+            if "Agent name: Child." in json.dumps(request.input):
+                return ModelReply(str(uuid4()), result, [], Usage(100, 20), [], request.model)
+            await release.wait()
+            return await super().complete(request)
+
+    swarm = Swarm(settings(tmp_path), LargeReply())
+    parent = swarm.create_agent("Parent", "Lead")
+    child = swarm.create_agent("Child", "Builder")
+    try:
+        swarm.start_task(parent["id"], "Collect a report")
+        swarm.assign_task(parent["id"], child["id"], "Write a report")
+        await finish(swarm, child["id"])
+        text = parent["observations"][0]["text"]
+        assert len(text.encode()) <= 4000
+        report = json.loads(text)
+        assert report["status"] == "completed"
+        assert report["run_id"] == child["run_id"]
+        imported = await CodingTools(swarm, parent["id"]).execute(
+            "read_agent_artifact",
+            {
+                "agent_id": report["agent_id"],
+                "run_id": report["run_id"],
+                "reference": report["report_artifact"],
+                "offset": 0,
+                "limit": 12000,
+            },
+            "read",
+        )
+        reference = imported.splitlines()[0].removeprefix("Imported saved result: ")
+        full = swarm.engines[parent["id"]].store.read_artifact(reference, limit=None)
+        assert json.loads(full)["result"] == result
+        release.set()
+        await finish(swarm, parent["id"])
+        assert parent["status"] == "completed", parent["error"]
+    finally:
+        await swarm.close()
+
+
+async def test_follow_up_does_not_guess_missing_workspace_settings(tmp_path):
+    provider = Provider()
+    swarm = Swarm(settings(tmp_path), provider)
+    agent = swarm.create_agent("Agent", "Builder")
+    await swarm.run_task(agent["id"], "First task")
+    del agent["run_workspace"]
+    with pytest.raises(ValueError, match="no saved workspace"):
+        swarm.send_user_message(agent["id"], "Continue")
+    assert len(provider.requests) == 1
+    await swarm.close()

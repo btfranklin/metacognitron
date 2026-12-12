@@ -133,3 +133,58 @@ async def test_openai_hosted_search_is_bounded_and_exposes_only_provider_evidenc
     assert reply.output[1]["content"][1]["annotations"] == [citation]
     assert unused.web_search == [] and unused.raw_usage["web_search_calls"] == 0
     assert incomplete.raw_usage["web_search_calls"] is None
+
+
+@pytest.mark.parametrize("model", ["openai/gpt-6.2-sol", "unknown/unknown"])
+async def test_direct_openrouter_checks_cost_before_sending(tmp_path, model):
+    from decimal import Decimal
+
+    from metacognitron import (
+        ChatCompletionsProvider,
+        Engine,
+        ExpenseLedger,
+        Limits,
+        RunLimitError,
+        RunStore,
+    )
+
+    requests = []
+
+    def unexpected(request):
+        requests.append(request)
+        return httpx.Response(500)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(unexpected)) as client:
+        engine = Engine(
+            "run", "worker", "Answer.", ChatCompletionsProvider("openrouter", "test", client),
+            RunStore(tmp_path / "run"), ExpenseLedger(tmp_path / "expenses"), model=model,
+            limits=Limits(max_cost_usd=Decimal("0.000001")),
+        )
+        with pytest.raises(RunLimitError, match="cost limit|verified price"):
+            await engine.run()
+        assert not requests
+        assert not engine.ledger.records()
+
+
+async def test_direct_openai_refusal_stops_without_success(tmp_path):
+    from metacognitron import Engine, ExpenseLedger, RunStoppedError, RunStore
+
+    def refuse(request):
+        return httpx.Response(200, json={
+            "id": "reply", "status": "completed",
+            "usage": {"input_tokens": 5, "output_tokens": 10},
+            "output": [{"type": "message", "content": [
+                {"type": "refusal", "refusal": "Cannot complete this."},
+            ]}],
+        })
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as client:
+        engine = Engine(
+            "run", "worker", "Answer.", OpenAIProvider("test", client=client),
+            RunStore(tmp_path / "run"), ExpenseLedger(tmp_path / "expenses"),
+        )
+        with pytest.raises(RunStoppedError, match="refused"):
+            await engine.run()
+        assert engine.result is None
+        assert engine.ledger.records()[0]["status"] == "refused"
+        assert all(e["kind"] != "run_completed" for e in engine.store.events())

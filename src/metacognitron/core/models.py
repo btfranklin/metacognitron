@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from typing import Any
 
@@ -77,3 +77,14 @@ class Limits:
             raise ValueError("Token, call, and invalid-edit limits must be positive.")
         if self.max_seconds <= 0 or self.max_cost_usd < 0:
             raise ValueError("Time and cost limits must be zero or greater.")
+
+    def snapshot(self) -> dict[str, Any]:
+        return {**asdict(self), "max_cost_usd": str(self.max_cost_usd)}
+
+    @classmethod
+    def restore(cls, saved: dict[str, Any], ceiling: Limits | None) -> Limits:
+        values = {**saved, "max_cost_usd": Decimal(saved["max_cost_usd"])}
+        if ceiling is not None:
+            for name, maximum in asdict(ceiling).items():
+                values[name] = min(values[name], maximum)
+        return cls(**values)

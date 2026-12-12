@@ -58,7 +58,14 @@ A coordinator waits for its workers and checks their results.
 A message within the same task can let a completed agent continue under its existing limits.
 Idle agents need an assignment. Paused and cancelled tasks do not start from peer messages.
 
+Each worker receives the user corrections for its assignment, including those that its
+coordinator received before it assigned the work. For a large worker result, the
+coordinator receives a preview and a reference to the complete report.
+
 Use workspace settings to select an existing project and enable shell commands.
+Stop all tasks before you change these settings. To continue a task, restore its
+original workspace and shell permission. Start a new task if the saved run has no
+workspace settings or if you want to use different settings.
 File tools stay in the selected workspace and reject credential files and symbolic links.
 Shell commands run with the local user's permissions. They do not run in an OS sandbox.
 
@@ -88,6 +95,9 @@ it considers the current-generation models in the packaged YAML model catalog.
 Set `METACOGNITRON_CANDIDATES` to select a subset. OpenAI and Gemini models use direct
 keys when available. The other catalog models use OpenRouter.
 Set `METACOGNITRON_MODEL_CATALOG` to supply a replacement catalog with the same structure.
+Each model profile must include `use_when`, `context_tokens`, `search_routes`, `evidence`,
+and a quoted `reviewed_on` date. Set `search_routes` to the supported subset of
+`[openai, openrouter]`. Use `[]` if the model does not support hosted search.
 `METACOGNITRON_GOOGLE_SELECTOR_MODEL` sets the priced Gemini model for Google-only selection.
 
 The harness calls a selector when two or more models qualify. It sends the assignment

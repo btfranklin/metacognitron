@@ -6,7 +6,7 @@ import {
   plateSurfaceHeight, sectionCrystalMaterial, sectionDisplacement, sectionGlassMaterial,
 } from './optics';
 import { observatoryRoom } from './observatory-room';
-import { orbitAimY, orbitRise, orbitSphereDistance } from './orbit-framing';
+import { agentPositions, firstAgentPosition, orbitAimY, orbitRise, orbitSphereDistance } from './orbit-framing';
 import { peerTransfer, peerTransferColors, type PeerTransfer } from './peer-transfer';
 import { SelectionPlasma } from './plasma';
 import { gatewayRadius, reportsWebReturn, webGateway } from './web-gateway';
@@ -18,7 +18,7 @@ type AgentForm = { root: THREE.Group; visual: THREE.Group; shape: AgentShape; bo
 type SceneView = 'orbit' | 'desk' | 'section';
 const columnFootY = -2.14;
 const defaultYaw = -0.08;
-const firstAgentPosition = new THREE.Vector3(2.03, 0.04, 0.26);
+
 type BeamTarget = 'column' | 'web' | 'file' | 'peer';
 type Beam = {
   target: BeamTarget;
@@ -291,7 +291,7 @@ export class SwarmScene {
     const old = new Map(this.forms.map((form) => [form.agent.id, form]));
     this.forms = [];
     this.hitTargets = [];
-    const positions = this.agentPositions(agents.length);
+    const positions = agentPositions(agents.length);
     agents.forEach((agent, index) => {
       const previous = old.get(agent.id);
       const point = positions[index] ?? new THREE.Vector3();
@@ -560,27 +560,6 @@ export class SwarmScene {
     this.contextColumn.scale.set(1.06, 0.64, 1.06);
     this.contextColumn.position.y = floorHeight + 1.38;
     this.scene.add(this.contextColumn);
-  }
-
-  private agentPositions(count: number): THREE.Vector3[] {
-    if (!count) return [];
-    if (count === 1) return [firstAgentPosition.clone()];
-    if (count === 2) return [new THREE.Vector3(2.38, 0, 0.4), new THREE.Vector3(-2.38, 0.42, -0.4)];
-    if (count === 3) return [
-      new THREE.Vector3(2.66, 0.21, 0.55),
-      new THREE.Vector3(-3.20, 0.79, -0.15),
-      new THREE.Vector3(0.14, 1.70, -1.86),
-    ];
-    const positions: THREE.Vector3[] = [];
-    for (let i = 0; i < count; i += 1) {
-      const angle = 0.03 + i * Math.PI * 2 / count;
-      positions.push(new THREE.Vector3(
-        Math.cos(angle) * 2.65,
-        0.12 + Math.sin(angle * 2) * 0.70 - Math.sin(angle) * 0.55,
-        Math.sin(angle) * 1.9,
-      ));
-    }
-    return positions;
   }
 
   private shapeForRole(role: string): AgentShape {

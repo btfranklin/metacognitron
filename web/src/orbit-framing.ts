@@ -1,4 +1,4 @@
-import type { Vector3 } from 'three';
+import { Vector3 } from 'three';
 
 export const orbitAimY = -0.06;
 export const orbitRise = 0.185;
@@ -17,4 +17,27 @@ export function orbitSphereDistance(
   const topDepth = up / upperSlope + radius * Math.hypot(1, 1 / upperSlope);
   const bottomDepth = -up / lowerSlope + radius * Math.hypot(1, 1 / lowerSlope);
   return (towardCamera + Math.max(sideDepth, topDepth, bottomDepth)) * cosine;
+}
+
+export const firstAgentPosition = new Vector3(2.03, 0.04, 0.26);
+
+export function agentPositions(count: number): Vector3[] {
+  if (!count) return [];
+  if (count === 1) return [firstAgentPosition.clone()];
+  if (count === 2) return [new Vector3(2.38, 0, 0.4), new Vector3(-2.38, 0.42, -0.4)];
+  if (count === 3) return [
+    new Vector3(2.66, 0.21, 0.55),
+    new Vector3(-3.20, 0.79, -0.15),
+    new Vector3(0.14, 1.70, -1.86),
+  ];
+  const positions: Vector3[] = [];
+  for (let i = 0; i < count; i += 1) {
+    const angle = 0.03 + i * Math.PI * 2 / count;
+    positions.push(new Vector3(
+      Math.cos(angle) * 2.65,
+      0.12 + Math.sin(angle * 2) * 0.70 - Math.sin(angle) * 0.55,
+      Math.sin(angle) * 1.9,
+    ));
+  }
+  return positions;
 }

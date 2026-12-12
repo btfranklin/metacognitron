@@ -46,8 +46,8 @@ It reports per-treatment variation and paired score and cost differences.
 Summary calls have their own request, usage, and price records.
 Each run saves a final checkpoint and closes its provider.
 
-If append cannot finish inside the common budget, the report preserves that failure and does
-not claim a paired cost improvement. Unknown prices also prevent a complete cost conclusion.
+A stopped run retains its raw score. It counts as unsuccessful even if its files pass
+the checks. Its treatment cannot qualify for a paired cost comparison. Unknown prices also prevent a complete cost conclusion.
 A provider-close or checkpoint failure stops collection and leaves the saved run records.
 
 The offline tests prove protocol behavior and metric collection. They do not measure real-model

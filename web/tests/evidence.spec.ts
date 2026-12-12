@@ -461,3 +461,21 @@ test('a projected layer opens its full record at the desk with keyboard focus', 
   await page.keyboard.press('Escape');
   await expect(section).toBeFocused();
 });
+
+test('the evidence desk shows a status change without a new evidence record', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await openWorkbench(page);
+  await page.getByRole('button', { name: 'Evidence', exact: true }).click();
+  const status = page.locator('.desk-agent .desk-readout-detail');
+  await expect(status).toBeVisible();
+  await expect(status).toHaveText('reading');
+  for (const next of ['paused', 'completed']) {
+    const snapshot = { ...state, agents: [{ ...state.agents[0], status: next }] };
+    await page.evaluate(data => {
+      (window as unknown as { fixtureStream: EventTarget }).fixtureStream.dispatchEvent(
+        new MessageEvent('state', { data: JSON.stringify(data) }),
+      );
+    }, snapshot);
+    await expect(status).toHaveText(next);
+  }
+});

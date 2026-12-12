@@ -76,6 +76,7 @@ class OpenAIProvider:
         text_offset = 0
         searches: list[dict[str, Any]] = []
         citations: list[dict[str, Any]] = []
+        status = payload.get("status", "completed")
         output = payload.get("output", [])
         for item in output:
             if item.get("type") == "function_call":
@@ -98,6 +99,8 @@ class OpenAIProvider:
                 )
             elif item.get("type") == "message":
                 for part in item.get("content", []):
+                    if part.get("type") == "refusal":
+                        status = "refused"
                     if part.get("type") in {"output_text", "refusal"}:
                         # Convert offsets within this part to offsets within reply.text.
                         for annotation in part.get("annotations") or []:
@@ -144,7 +147,7 @@ class OpenAIProvider:
             output=output,
             model=payload.get("model", request.model),
             service_tier=payload.get("service_tier") or "default",
-            status=payload.get("status", "completed"),
+            status=status,
             raw_usage=usage,
             web_search=searches,
         )

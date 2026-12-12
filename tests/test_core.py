@@ -690,7 +690,7 @@ async def test_resume_reconciles_interrupted_request_cost(
     assert engine.ledger.summary()["calls"] == 1
 
 
-def test_fitting_one_result_reads_the_event_log_once(tmp_path: Path, monkeypatch: Any) -> None:
+def test_fitting_one_result_uses_the_action_index(tmp_path: Path, monkeypatch: Any) -> None:
     engine = setup(
         tmp_path, FakeProvider([]), limits=Limits(context_tokens=16000, output_tokens=256)
     )
@@ -719,7 +719,7 @@ def test_fitting_one_result_reads_the_event_log_once(tmp_path: Path, monkeypatch
 
     result = engine._fit_observation("read", "z" * 48000)
 
-    assert reads == 1
+    assert reads == 0
     assert len(result) < 12000
     reference = result.splitlines()[0].removeprefix("Saved complete result: ")
     assert engine.store.read_artifact(reference, limit=None) == "z" * 48000
@@ -861,3 +861,69 @@ async def test_unsupported_hosted_search_stops_before_dispatch(tmp_path):
         await engine.run()
     assert not provider.requests
     assert not engine.ledger.records()
+
+
+@pytest.mark.parametrize("first", ["step", "run"])
+async def test_only_one_turn_can_run_at_a_time(tmp_path, first):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    class Provider:
+        async def complete(self, request):
+            started.set()
+            await release.wait()
+            return reply("unique", text="done")
+
+    engine = setup(tmp_path, Provider())
+    task = asyncio.create_task(getattr(engine, first)())
+    await asyncio.wait_for(started.wait(), 2)
+    try:
+        for operation in (engine.step, engine.run):
+            with pytest.raises(RuntimeError, match="already running"):
+                await asyncio.wait_for(operation(), 1)
+    finally:
+        release.set()
+        await task
+    assert engine.calls_used == 1
+    assert [e["kind"] for e in engine.store.events()].count("run_completed") == 1
+    assert await engine.step() is None
+
+
+@pytest.mark.parametrize("replacement", [
+    ToolCall("id", "mutate", {"key": "b"}),
+    ToolCall("id", "read_context", {}),
+])
+async def test_call_id_cannot_supply_evidence_for_a_different_action(tmp_path, replacement):
+    provider = FakeProvider([
+        reply("first", [ToolCall("id", "mutate", {"key": "a"})]),
+        reply("second", [replacement]),
+    ])
+    tools = FakeTools()
+    engine = setup(tmp_path, provider, tools)
+    await engine.step()
+    await engine.checkpoint()
+    restored = Engine.resume(
+        engine.run_id, engine.agent_id, engine.context.task, provider,
+        RunStore(engine.store.root), engine.ledger, tools,
+    )
+    await restored.step()
+    assert restored.done and "different action" in restored.stop_reason
+    assert tools.calls == 1
+
+
+async def test_resume_preserves_exhausted_limits_and_accepts_lower_caps(tmp_path):
+    limits = Limits(13000, 500, 1, 90, Decimal("0.15"), 2)
+    provider = FakeProvider([reply("first", [ToolCall("id", "read_context", {})])])
+    engine = setup(tmp_path, provider, limits=limits)
+    await engine.step()
+    await engine.checkpoint()
+    args = (
+        engine.run_id, engine.agent_id, engine.context.task, provider, engine.store, engine.ledger
+    )
+    restored = Engine.resume(*args)
+    assert restored.limits == limits
+    restricted = Engine.resume(*args, limits=Limits(max_cost_usd=Decimal("0.05")))
+    assert restricted.limits.max_cost_usd == Decimal("0.05")
+    assert restricted.limits.max_calls == 1
+    with pytest.raises(RunLimitError, match="call limit"):
+        await restored.step()
+    assert len(provider.requests) == 1

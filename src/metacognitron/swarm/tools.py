@@ -421,7 +421,7 @@ class CodingTools(TeamTools):
             else:
                 if not path.is_file():
                     raise ValueError("Update File needs an existing file.")
-                new = old
+                lines_in_file = old.splitlines()
                 chunks: list[list[str]] = [[]]
                 for line in section:
                     if line.startswith("@@"):
@@ -434,11 +434,20 @@ class CodingTools(TeamTools):
                     else:
                         raise ValueError("Patch lines need a space, plus, or minus prefix.")
                 for chunk in chunks:
-                    before = "\n".join(line[1:] for line in chunk if line[0] in " -")
-                    after = "\n".join(line[1:] for line in chunk if line[0] in " +")
-                    if not before or new.count(before) != 1:
+                    before = [line[1:] for line in chunk if line[0] in " -"]
+                    after = [line[1:] for line in chunk if line[0] in " +"]
+                    matches = [
+                        start for start, line in enumerate(lines_in_file)
+                        if before and line == before[0]
+                        and lines_in_file[start : start + len(before)] == before
+                    ]
+                    if len(matches) != 1:
                         raise ValueError("Each patch hunk must match exactly once.")
-                    new = new.replace(before, after, 1)
+                    start = matches[0]
+                    lines_in_file[start : start + len(before)] = after
+                new = "\n".join(lines_in_file)
+                if lines_in_file and old.endswith("\n"):
+                    new += "\n"
             if any(p == path for p, _, _ in changes):
                 raise ValueError("Use one section per file.")
             if new is not None and len(new.encode()) > MAX_FILE_BYTES:

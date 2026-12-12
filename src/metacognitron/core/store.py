@@ -21,14 +21,68 @@ class RunStore:
         self.artifacts_dir.mkdir(exist_ok=True)
         self.checkpoints_dir = self.root / "checkpoints"
         self.checkpoints_dir.mkdir(exist_ok=True)
+        self._stamp: tuple[int, ...] | None = None
+        self._count = 0
+        self._actions: list[dict[str, Any]] = []
+        self._calls: dict[str, str] = {}
+
+    def _log_stamp(self) -> tuple[int, ...] | None:
+        try:
+            stat = self.events_path.stat()
+        except FileNotFoundError:
+            return None
+        return stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+    @staticmethod
+    def _signature(name: str, arguments: dict[str, Any]) -> str:
+        data = json.dumps([name, arguments], sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(data.encode()).hexdigest()
+
+    def _index(self, kind: str, payload: dict[str, Any]) -> None:
+        self._count += 1
+        if kind in {"tool_action_started", "tool_action_rejected"} and "arguments" in payload:
+            self._calls[payload["call_id"]] = self._signature(
+                payload["name"], payload["arguments"]
+            )
+        if kind in {"tool_action_completed", "tool_action_rejected", "tool_action_unknown"}:
+            self._actions.append({
+                "call_id": payload["call_id"],
+                "tool": payload["name"],
+                "outcome": kind,
+                "artifact": payload.get("artifact"),
+            })
+
+    def _refresh(self) -> None:
+        # Revalidate external changes. Keep large requests and results on disk.
+        stamp = self._log_stamp()
+        if stamp == self._stamp:
+            return
+        events = self.events()
+        self._count = 0
+        self._actions.clear()
+        self._calls.clear()
+        for event in events:
+            self._index(event["kind"], event["payload"])
+        self._stamp = stamp
 
     @property
     def event_count(self) -> int:
-        return len(self.events())
+        self._refresh()
+        return self._count
+
+    def action_records(self) -> list[dict[str, Any]]:
+        self._refresh()
+        return [item.copy() for item in self._actions]
+
+    def matches_action(self, call_id: str, name: str, arguments: dict[str, Any]) -> bool:
+        self._refresh()
+        return self._calls.get(call_id) == self._signature(name, arguments)
 
     def append(self, kind: str, payload: dict[str, Any]) -> dict[str, Any]:
         event = {"seq": self.event_count, "kind": kind, "payload": payload}
         append_record(self.events_path, event)
+        self._index(kind, payload)
+        self._stamp = self._log_stamp()
         return event
 
     def events(self, start: int = 0) -> list[dict[str, Any]]:

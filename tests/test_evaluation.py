@@ -467,3 +467,19 @@ def test_retrieval_failures_count_each_actual_read_once() -> None:
     ]
 
     assert _action_metrics(events, [failure])["retrieval_failures"] == 1
+
+
+async def test_passing_output_does_not_qualify_stopped_trials(tmp_path):
+    def score(observation):
+        correct = (observation.workspace / "actions.txt").read_text().strip() == "needle fact"
+        return ScoreResult(score=float(correct), success=correct)
+
+    report = await run_evaluation(
+        [EvaluationTask("file", "Save the correct fact.")],
+        provider_factory=ScriptedProvider, tools_factory=WorkspaceTools, scorer=score,
+        root=tmp_path, model="gpt-6-luna", limits=Limits(max_calls=1), trials=1,
+        summary_threshold_tokens=20000, thresholds=_thresholds(),
+    )
+    assert all(t.status == "stopped" and not t.success and t.score == 1 for t in report.trials)
+    assert all(not s["eligible"] for s in report.treatment_summaries.values())
+    assert all(not c["comparison_available"] for c in report.comparisons.values())

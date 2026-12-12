@@ -17,6 +17,7 @@ from .ledger import ExpenseLedger
 from .models import Limits, ModelReply, ModelRequest, ToolCall, Usage
 from .provider import Provider, ProviderError, ToolRejectedError, ToolSet
 from .store import RunStore
+from .tool_calls import tool_definitions, validate_reply_calls, validate_tail
 
 EventCallback = Callable[[str, dict[str, Any]], Any]
 
@@ -71,6 +72,7 @@ class Engine:
         self.completion_validator = completion_validator
         self.context = Context(task=task)
         self.tail: list[dict[str, Any]] = []
+        self._executing = asyncio.Lock()
         self.calls_used = 0
         self.invalid_edits = 0
         self.done = False
@@ -87,72 +89,7 @@ class Engine:
         )
 
     def _definitions(self) -> list[dict[str, Any]]:
-        definitions = [
-            {
-                "type": "function",
-                "name": "read_context",
-                "description": (
-                    "Read the editable working Markdown and revision. "
-                    "Both are already included in the current request."
-                ),
-                "parameters": {
-                    "type": "object",
-                    "properties": {},
-                    "required": [],
-                    "additionalProperties": False,
-                },
-                "strict": True,
-            },
-            {
-                "type": "function",
-                "name": "edit_context",
-                "description": (
-                    "Replace working Markdown or replace a substring. "
-                    "Pass the current revision supplied with the working context."
-                ),
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "content": {"type": ["string", "null"]},
-                        "old_text": {"type": ["string", "null"]},
-                        "new_text": {"type": ["string", "null"]},
-                        "replace_all": {"type": "boolean"},
-                        "expected_revision": {"type": "integer", "minimum": 0},
-                    },
-                    "required": [
-                        "content",
-                        "old_text",
-                        "new_text",
-                        "replace_all",
-                        "expected_revision",
-                    ],
-                    "additionalProperties": False,
-                },
-                "strict": True,
-            },
-            {
-                "type": "function",
-                "name": "read_artifact",
-                "description": "Read a saved tool output by reference and range.",
-                "parameters": {
-                    "type": "object",
-                    "properties": {
-                        "reference": {"type": "string"},
-                        "offset": {"type": "integer", "minimum": 0},
-                        "limit": {"type": "integer", "minimum": 0, "maximum": 12000},
-                    },
-                    "required": ["reference", "offset", "limit"],
-                    "additionalProperties": False,
-                },
-                "strict": True,
-            },
-        ]
-        if self.tools is not None:
-            definitions.extend(self.tools.definitions())
-        names = [tool["name"] for tool in definitions]
-        if len(names) != len(set(names)):
-            raise ValueError("Tool names must be unique across host and context tools.")
-        return definitions
+        return tool_definitions(self.tools)
 
     def _record_event(self, kind: str, payload: dict[str, Any]) -> None:
         self.store.append(kind, payload)
@@ -194,22 +131,7 @@ class Engine:
             raise ToolRejectedError("User instructions changed. Request a new decision.")
 
     def _input(self) -> list[dict[str, Any]]:
-        records = []
-        for event in self.store.events():
-            if event["kind"] in {
-                "tool_action_completed",
-                "tool_action_rejected",
-                "tool_action_unknown",
-            }:
-                payload = event["payload"]
-                records.append(
-                    {
-                        "call_id": payload["call_id"],
-                        "tool": payload["name"],
-                        "outcome": event["kind"],
-                        "artifact": payload.get("artifact"),
-                    }
-                )
+        records = self.store.action_records()
         host_records = []
         if records:
             host_records = [
@@ -280,7 +202,7 @@ class Engine:
     def _request(self) -> ModelRequest:
         request = self._model_request()
         if self.tail:
-            self._validate_tail(self.tail)
+            validate_tail(self.tail)
         estimated = self.request_token_estimate(request)
         if self.limits.context_tokens * 0.8 <= estimated <= self.limits.context_tokens:
             notice = files("metacognitron.core").joinpath("prompts/budget-notice.md").read_text()
@@ -332,7 +254,7 @@ class Engine:
             raise RunLimitError("The complete model request exceeds the context token limit.")
         framing_margin = 256 + 8 * (len(request.input) + len(request.tools))
         input_tokens = max(0, estimate - request.max_output_tokens - framing_margin)
-        rate_model = request.model.split("/", 1)[-1] if request.web_search else request.model
+        rate_model = request.model.split("/", 1)[-1]
         fresh_quote = self.ledger.estimate(
             rate_model,
             Usage(input_tokens=input_tokens, output_tokens=request.max_output_tokens),
@@ -345,6 +267,8 @@ class Engine:
         )
         quotes = [value for value in (fresh_quote, write_quote) if value is not None]
         quote = max(quotes) if quotes else None
+        if quote is None and getattr(self.provider, "backend", None) == "openrouter":
+            raise RunLimitError("No verified price for this OpenRouter model.")
         if request.web_search:
             route_resolver = getattr(self.provider, "search_route", None)
             if route_resolver is not None:
@@ -369,11 +293,20 @@ class Engine:
 
     async def run(self) -> str:
         """Run to completion and save a checkpoint at each turn boundary."""
+        self._check_idle()
+        async with self._executing:
+            return await self._run()
+
+    def _check_idle(self) -> None:
+        if self._executing.locked():
+            raise RuntimeError("This engine is already running a turn.")
+
+    async def _run(self) -> str:
         if not self.done:
             await self.checkpoint()
         while not self.done:
             try:
-                await self.step()
+                await self._step()
             except RunLimitError, asyncio.CancelledError:
                 self.save_checkpoint()
                 raise
@@ -383,6 +316,11 @@ class Engine:
         return self.result
 
     async def step(self) -> ModelReply | None:
+        self._check_idle()
+        async with self._executing:
+            return await self._step()
+
+    async def _step(self) -> ModelReply | None:
         if self.done:
             return None
         request_id = f"{self.run_id}:{self.calls_used + 1}"
@@ -396,7 +334,7 @@ class Engine:
                     and self._tail_route != self.model_route(self.model)
                 )
             ):
-                self._validate_tail(self.tail)
+                validate_tail(self.tail)
                 await self._fold_tail(portable=True)
             request = self._request()
             self._check_limits(request)
@@ -538,7 +476,12 @@ class Engine:
             return reply
 
         try:
-            self._validate_reply_calls(reply)
+            validate_reply_calls(reply)
+            for call in reply.calls:
+                if call.id in self._action_states and not self.store.matches_action(
+                    call.id, call.name, call.arguments
+                ):
+                    raise ValueError("A previous call ID was used for a different action.")
         except ValueError as exc:
             self.done = True
             self.stop_reason = f"Provider returned invalid tool calls: {exc}"
@@ -617,7 +560,7 @@ class Engine:
                 if item.get("type") == "function_call_output" and item.get("call_id") == call.id:
                     item["output"] = text
                     break
-        self._validate_tail(self.tail)
+        validate_tail(self.tail)
         return reply
 
     def _fit_observation(self, call_id: str, text: str) -> str:
@@ -669,7 +612,13 @@ class Engine:
             self._action_states[call.id] = "rejected"
             self._action_results[call.id] = self.store.save_artifact(text)
             await self._emit(
-                "tool_action_rejected", {"call_id": call.id, "name": call.name, "error": text}
+                "tool_action_rejected",
+                {
+                    "call_id": call.id,
+                    "name": call.name,
+                    "arguments": call.arguments,
+                    "error": text,
+                },
             )
             return text
 
@@ -893,52 +842,6 @@ class Engine:
         self._tail_route = None
         await self._emit("context_exchange_folded", {"items": len(records), "artifact": reference})
 
-    @staticmethod
-    def _validate_reply_calls(reply: ModelReply) -> None:
-        calls = {call.id: call for call in reply.calls}
-        if len(calls) != len(reply.calls) or any(
-            not call.id or not call.name for call in reply.calls
-        ):
-            raise ValueError("Tool calls need unique, nonempty IDs and names.")
-        native_calls: set[str] = set()
-        for item in reply.output:
-            if item.get("type") == "function_call_output":
-                raise ValueError("A model reply cannot contain a host tool result.")
-            if item.get("type") not in {"function_call", "tool_call"}:
-                continue
-            call_id = item.get("call_id")
-            if call_id not in calls or call_id in native_calls:
-                raise ValueError("Native tool calls must match the parsed calls exactly once.")
-            if item.get("name") != calls[call_id].name:
-                raise ValueError("Native and parsed tool names do not match.")
-            try:
-                arguments = json.loads(item["arguments"])
-            except (KeyError, TypeError, ValueError) as exc:
-                raise ValueError("Native tool arguments must be valid JSON.") from exc
-            if arguments != calls[call_id].arguments:
-                raise ValueError("Native and parsed tool arguments do not match.")
-            native_calls.add(call_id)
-
-    @staticmethod
-    def _validate_tail(tail: list[dict[str, Any]]) -> None:
-        calls: set[str] = set()
-        results: set[str] = set()
-        for item in tail:
-            kind = item.get("type")
-            call_id = item.get("call_id")
-            if kind in {"function_call", "tool_call"}:
-                if not call_id or call_id in calls:
-                    raise ValueError("Tool call IDs in the request tail must be unique.")
-                calls.add(str(call_id))
-            elif kind == "function_call_output":
-                if not call_id or call_id in results:
-                    raise ValueError("Tool result IDs in the request tail must be unique.")
-                if str(call_id) not in calls:
-                    raise ValueError("A tool result must follow its matching call.")
-                results.add(str(call_id))
-        if calls != results:
-            raise ValueError("Every request-tail tool call must have exactly one result.")
-
     def _result_text(self, result: Any) -> str:
         if isinstance(result, str):
             return result
@@ -960,6 +863,7 @@ class Engine:
             "tail_model": self._tail_model,
             "tail_route": self._tail_route,
             "model": self.model,
+            "limits": self.limits.snapshot(),
             "calls_used": self.calls_used,
             "invalid_edits": self.invalid_edits,
             "done": self.done,
@@ -988,7 +892,7 @@ class Engine:
         store: RunStore,
         ledger: ExpenseLedger,
         tools: ToolSet | None = None,
-        limits: Limits = Limits(),
+        limits: Limits | None = None,
         model: str = "gpt-6-luna",
         on_event: EventCallback | None = None,
         checkpoint: str | None = None,
@@ -1008,6 +912,10 @@ class Engine:
         if state.get("requires_completion_validator") and not state["done"]:
             if completion_validator is None:
                 raise ValueError("Supply the completion validator to resume this run.")
+        if "limits" in state:
+            limits = Limits.restore(state["limits"], limits)
+        elif limits is None and not state["done"]:
+            raise ValueError("Supply the original limits for this unfinished checkpoint.")
         ledger.recover_requests(store, run_id, agent_id)
         engine = cls(
             run_id,
@@ -1017,7 +925,7 @@ class Engine:
             store,
             ledger,
             tools,
-            limits,
+            limits or Limits(),
             model,
             on_event,
             token_counter,

@@ -147,3 +147,20 @@ def test_shared_board_ownership_and_revision(tmp_path):
         records.share("plan", "two", "a", 0)
     assert records.share("plan", "human correction", "user", 1)["revision"] == 2
     records.close()
+
+
+@pytest.mark.parametrize("ending", ["", "\n"])
+async def test_patch_only_matches_complete_lines_and_preserves_final_newline(tmp_path, ending):
+    tools = toolset(tmp_path)
+    path = tools.swarm.settings.workspace / "flags.py"
+    path.write_text("not_ready = True" + ending)
+    patch = (
+        "*** Begin Patch\n*** Update File: flags.py\n@@\n"
+        "-ready = True\n+done = True\n*** End Patch"
+    )
+    with pytest.raises(ToolRejectedError, match="match exactly once"):
+        await tools.execute("apply_patch", {"patch": patch}, "bad")
+    assert path.read_text() == "not_ready = True" + ending
+    path.write_text("not_ready = True\nready = True" + ending)
+    await tools.execute("apply_patch", {"patch": patch}, "good")
+    assert path.read_text() == "not_ready = True\ndone = True" + ending

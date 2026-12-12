@@ -64,7 +64,7 @@ asyncio.run(main())
 
 Pass `completion_validator=` to check a proposed final answer. The callback receives the answer text. Return `None` to accept it or a reason string to request a correction within the remaining run budget. A validator exception stops the run. Supply the same validator when you resume an unfinished run.
 
-Use `await agent.step()` when your application controls individual turns. Use `Engine.resume(...)` with the same run ID, agent ID, store, ledger, and tools to load a checkpoint. Inspect stopped runs before retrying. Requests and tool outputs can contain private data. Choose a storage directory with the same access controls as the source data.
+Use `await agent.step()` when your application controls individual turns. Use `Engine.resume(...)` with the same run ID, agent ID, store, ledger, and tools to load a checkpoint. Wait for each call to `step()` or `run()` to finish before you start another call on the same engine. Resume uses the saved limits. You can supply stricter limits. For an unfinished checkpoint without saved limits, supply the original limits. Inspect stopped runs before retrying. Requests and tool outputs can contain private data. Choose a storage directory with the same access controls as the source data.
 
 ## Enable hosted web search
 

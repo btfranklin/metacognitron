@@ -12,25 +12,6 @@ from metacognitron.core.providers.openai import OpenAIProvider
 from .settings import Settings
 
 AUTO_CODE = "openrouter/auto-code"
-# Tool-capable worker models with verified context limits and local token prices.
-WORKER_CONTEXT = {
-    "openai/gpt-6.2-sol": 1_050_000,
-    "openai/gpt-6.3-astra": 1_050_000,
-    "openai/gpt-6.1-terra": 1_050_000,
-    "openai/gpt-6-luna": 1_050_000,
-    "google/gemini-4-hydrogen": 1_048_576,
-    "google/gemini-4-neon": 1_048_576,
-    "google/gemini-4-argon": 1_048_576,
-    "google/gemini-4-carbon": 1_048_576,
-    "anthropic/claude-fable-5.2": 1_000_000,
-    "anthropic/claude-opus-5.5": 1_000_000,
-    "anthropic/claude-sonnet-5.5": 1_000_000,
-    "anthropic/claude-haiku-5.5": 1_000_000,
-    "mistralai/mistral-large-4-0": 1_048_576,
-    "moonshotai/kimi-k3.1-pro": 1_048_576,
-    "z-ai/glm-5.3": 1_048_576,
-    "deepseek/deepseek-v4.1-flash-1017": 1_048_576,
-}
 
 
 def canonical(model: str) -> str:
@@ -51,11 +32,12 @@ class ModelRoutes:
             "google": settings.google_key,
             "openrouter": settings.openrouter_key,
         }
+        self.catalog = settings.catalog
         self.candidates = tuple(dict.fromkeys(canonical(m) for m in settings.candidates))
-        unknown = set(self.candidates).difference(WORKER_CONTEXT)
-        if self.policy != "fixed" and (unknown or not self.candidates):
+        unknown = set(self.candidates).difference(self.catalog)
+        if unknown or (self.policy != "fixed" and not self.candidates):
             raise ValueError(
-                f"Configure priced, tool-capable worker models: {', '.join(WORKER_CONTEXT)}"
+                f"Configure priced, tool-capable worker models: {', '.join(self.catalog)}"
             )
         self.model = AUTO_CODE if self.policy == "auto-code" else canonical(settings.model)
         self.client = httpx.AsyncClient(timeout=120)
@@ -68,7 +50,8 @@ class ModelRoutes:
 
     def search_route(self, model: str) -> str | None:
         route = self.route(model)
-        if model == AUTO_CODE or route not in {"openai", "openrouter"}:
+        profile = self.catalog.get(canonical(model))
+        if profile is None or route not in profile.search_routes:
             return None
         return route
 

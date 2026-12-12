@@ -7,24 +7,7 @@ from pathlib import Path
 
 from dotenv import dotenv_values
 
-DEFAULT_WORKER_MODELS = (
-    "openai/gpt-6.2-sol",
-    "openai/gpt-6.3-astra",
-    "openai/gpt-6.1-terra",
-    "openai/gpt-6-luna",
-    "google/gemini-4-hydrogen",
-    "google/gemini-4-neon",
-    "google/gemini-4-argon",
-    "google/gemini-4-carbon",
-    "anthropic/claude-fable-5.2",
-    "anthropic/claude-opus-5.5",
-    "anthropic/claude-sonnet-5.5",
-    "anthropic/claude-haiku-5.5",
-    "mistralai/mistral-large-4-0",
-    "moonshotai/kimi-k3.1-pro",
-    "z-ai/glm-5.3",
-    "deepseek/deepseek-v4.1-flash-1017",
-)
+from .catalog import WorkerProfile, load_catalog
 
 
 @dataclass
@@ -45,12 +28,18 @@ class Settings:
     web_dist: Path = Path("web/dist")
 
     routing_policy: str = "fixed"
-    candidates: tuple[str, ...] = DEFAULT_WORKER_MODELS
+    candidates: tuple[str, ...] = ()
+    catalog: dict[str, WorkerProfile] = field(init=False, repr=False)
     model_catalog: Path | None = None
     google_selector_model: str = "gemini-4-hydrogen"
     auto_code_models: tuple[str, ...] = ()
     google_key: str = field(default="", repr=False)
     openrouter_key: str = field(default="", repr=False)
+
+    def __post_init__(self) -> None:
+        self.catalog = load_catalog(self.model_catalog)
+        if not self.candidates:
+            self.candidates = tuple(self.catalog)
 
     @classmethod
     def load(cls, root: Path | None = None) -> "Settings":
@@ -95,9 +84,7 @@ class Settings:
             candidates=tuple(
                 dict.fromkeys(
                     model.strip()
-                    for model in value(
-                        "METACOGNITRON_CANDIDATES", ",".join(DEFAULT_WORKER_MODELS)
-                    ).split(",")
+                    for model in value("METACOGNITRON_CANDIDATES", "").split(",")
                     if model.strip()
                 )
             ),

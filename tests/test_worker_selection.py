@@ -239,8 +239,8 @@ async def test_interrupted_selection_recovery_does_not_retry(tmp_path):
     swarm = Swarm(settings, routes)
     parent = swarm.create_agent("Parent", "Builder")
     parent.update(status="thinking", task="Coordinate work.", run_id="parent", root_run_id="parent")
-    swarm.records.save_agent(parent)
     engine = swarm._engine(parent)
+    swarm.records.save_agent(parent)
     engine.save_checkpoint()
     engine.store.append(
         "selection_request",
@@ -268,15 +268,13 @@ async def test_interrupted_selection_recovery_does_not_retry(tmp_path):
 
 
 async def test_default_models_have_profiles_prices_and_provider_routes(tmp_path):
-    from metacognitron.swarm.routing import WORKER_CONTEXT
-    from metacognitron.swarm.selection import load_profiles
-
     routes = ModelRoutes(
         Settings(tmp_path, tmp_path / "state", api_key="a", google_key="g", openrouter_key="r")
     )
     try:
         ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
-        assert set(load_profiles(routes)) == set(routes.candidates) == set(WORKER_CONTEXT)
+        assert tuple(routes.catalog) == routes.candidates
+        assert all(profile.context_tokens >= 1_000_000 for profile in routes.catalog.values())
         assert "openai/gpt-6.3-astra" in routes.candidates
         assert "openai/gpt-6.2-astra" not in routes.candidates
         for model in routes.candidates:
@@ -286,3 +284,28 @@ async def test_default_models_have_profiles_prices_and_provider_routes(tmp_path)
             assert routes.quote(model, ledger, 10_000, 4_096) > 0
     finally:
         await routes.close()
+
+
+async def test_custom_catalog_controls_candidates_limits_and_search(tmp_path):
+    path = tmp_path / "models.yaml"
+    profile = {
+        "context_tokens": 8192,
+        "search_routes": [],
+        "use_when": "Use for extraction.",
+        "evidence": ["https://example.org"],
+        "reviewed_on": "2026-11-29",
+    }
+    path.write_text(json.dumps({"openai": {"gpt-6-luna": profile}}))
+    config = Settings(tmp_path, tmp_path / "state", api_key="test", model_catalog=path)
+    routes = ModelRoutes(config)
+    try:
+        assert routes.candidates == (LUNA,)
+        assert routes.catalog[LUNA].context_tokens == 8192
+        assert routes.route(LUNA) == "openai"
+        assert routes.search_route(LUNA) is None
+    finally:
+        await routes.close()
+    profile["context_tokens"] = 0
+    path.write_text(json.dumps({"openai": {"gpt-6-luna": profile}}))
+    with pytest.raises(ValueError, match="valid catalog profile"):
+        Settings(tmp_path, tmp_path / "state", model_catalog=path)

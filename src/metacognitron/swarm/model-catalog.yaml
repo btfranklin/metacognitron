@@ -1,5 +1,7 @@
 openai:
   gpt-6.2-sol:
+    context_tokens: 1050000
+    search_routes: [openai, openrouter]
     use_when: >-
       Use for feature implementation, cross-file fixes, and multistep work with acceptance tests.
       Early developer reports vary. Prefer assignments where the worker can verify its result.
@@ -8,6 +10,8 @@ openai:
       - https://developers.openai.com/api/docs/models/gpt-6.2-sol
       - https://news.ycombinator.com/item?id=50535230
   gpt-6.3-astra:
+    context_tokens: 1050000
+    search_routes: [openai, openrouter]
     use_when: >-
       Use for difficult engineering or analysis with interacting constraints and costly mistakes.
       Give the worker clear boundaries and verification criteria.
@@ -15,6 +19,8 @@ openai:
     evidence:
       - https://developers.openai.com/api/docs/models/gpt-6.3-astra
   gpt-6.1-terra:
+    context_tokens: 1050000
+    search_routes: [openai, openrouter]
     use_when: >-
       Use for focused fixes, concise synthesis, and practical drafts such as scripts. An independent
       script-writing comparison suggests it is worth trying for that format. Use for visual
@@ -24,6 +30,8 @@ openai:
       - https://developers.openai.com/api/docs/models/gpt-6.1-terra
       - https://www.reddit.com/r/OpenAI/comments/1xhani6/gpt61_terra_writing_evaluation_lower_cost_similar/
   gpt-6-luna:
+    context_tokens: 1050000
+    search_routes: [openai, openrouter]
     use_when: >-
       Use for short, repeatable assignments with explicit acceptance criteria, such as extracting
       facts, classifying requests, or making small edits. Practitioners report mixed results for
@@ -35,6 +43,8 @@ openai:
       - https://www.reddit.com/r/codex/comments/1wtvwvl/are_you_guys_seeing_this/
 google:
   gemini-4-hydrogen:
+    context_tokens: 1048576
+    search_routes: [openrouter]
     use_when: >-
       Use for testable implementation or repair with clear requirements. Local trials covered
       changing Python requirements and a bounded TypeScript game interface. Individual writing
@@ -45,6 +55,8 @@ google:
       - https://www.reddit.com/r/WritingWithAI/comments/1xveh4m/google_dropped_gemini_4_hydrogen_and_carbon/
       - https://www.reddit.com/r/GoogleAIStudio/comments/1xunbph/how_good_is_gemini_4_hydrogen_for_creative/
   gemini-4-neon:
+    context_tokens: 1048576
+    search_routes: [openrouter]
     use_when: >-
       Use for creative prose, scene drafting, or narrative dialogue when natural voice and flow
       matter. Several writers report good results, and human preference votes place it among the
@@ -58,6 +70,8 @@ google:
       - https://www.reddit.com/r/SillyTavernAI/comments/1xzzner/is_neon_good_for_roleplaying/
       - https://www.reddit.com/r/GeminiAI/comments/1y7y3ha/new_gemini_models_are_crazy_good_at_creative/
   gemini-4-argon:
+    context_tokens: 1048576
+    search_routes: [openrouter]
     use_when: >-
       Use for creative writing and story development, or for technical reasoning with several
       connected steps. Human preference votes support the writing use. Field reports on full-project
@@ -68,6 +82,8 @@ google:
       - https://arena.ai/leaderboard/chat/text/creative-writing
       - https://www.reddit.com/r/google_antigravity/comments/1xugu0b/i_tested_gemini_4_argon_high_against_codex_and/
   gemini-4-carbon:
+    context_tokens: 1048576
+    search_routes: [openrouter]
     use_when: >-
       Use for difficult technical synthesis or a creative draft that needs careful integration of
       source material. Human preference votes support the writing use. Practitioners report variable
@@ -79,6 +95,8 @@ google:
       - https://www.reddit.com/r/GeminiAI/comments/1xtbzvt/gemini_4_carbon_on_high_spent_45_minutes_and_262k/
 anthropic:
   claude-fable-5.2:
+    context_tokens: 1000000
+    search_routes: [openrouter]
     use_when: >-
       Use for difficult research, ambiguous engineering, or creative writing where judgment and
       revision matter. Human preference votes favor its creative writing. Coding practitioners
@@ -91,6 +109,8 @@ anthropic:
       - https://www.reddit.com/r/claude/comments/1xtnyre/unpopular_opinion_i_am_back_on_opus_55_after/
       - https://www.reddit.com/r/ClaudeCode/comments/1xudmhq/in_claude_code_is_fable_52_with_fast_worth_it_for/
   claude-opus-5.5:
+    context_tokens: 1000000
+    search_routes: [openrouter]
     use_when: >-
       Use for complex code changes, code review, or fiction and polished prose that need sustained
       attention across revisions. Human preference votes support the writing use. Several Claude
@@ -102,6 +122,8 @@ anthropic:
       - https://www.reddit.com/r/ClaudeCode/comments/1xul65u/opus_55_is_still_the_better_daily_driver_for/
       - https://www.reddit.com/r/claude/comments/1xtnyre/unpopular_opinion_i_am_back_on_opus_55_after/
   claude-sonnet-5.5:
+    context_tokens: 1000000
+    search_routes: [openrouter]
     use_when: >-
       Use for everyday feature work and bug fixes with clear scope and runnable checks, or for a
       structured document draft. Claude Code users report using it for routine implementation.
@@ -111,6 +133,8 @@ anthropic:
       - https://www.reddit.com/r/ClaudeCode/comments/1xudmhq/in_claude_code_is_fable_52_with_fast_worth_it_for/
       - https://www.reddit.com/r/ClaudeCode/comments/1xzasgr/claude_code_agent_working_well_after_hitting/
   claude-haiku-5.5:
+    context_tokens: 1000000
+    search_routes: [openrouter]
     use_when: >-
       Use for short summaries, field extraction, rule-based triage, or an initial read-only pass to
       locate files and references. Claude Code practitioners report using it for these bounded
@@ -121,6 +145,8 @@ anthropic:
       - https://www.reddit.com/r/ClaudeCode/comments/1x0kzbh/haiku_55_is_40x_cheaper_than_opus_55_your_explore/
 mistralai:
   mistral-large-4-0:
+    context_tokens: 1048576
+    search_routes: [openrouter]
     use_when: >-
       Use for multilingual technical work or a scoped implementation that combines code with
       diagrams or documents. Its provider documents these capabilities. Firsthand reports on large-
@@ -132,6 +158,8 @@ mistralai:
       - https://www.reddit.com/r/MistralAI/comments/1xn8pii/mistral_large_4_unusable_with_pi_coding_agent/
 moonshotai:
   kimi-k3.1-pro:
+    context_tokens: 1048576
+    search_routes: [openrouter]
     use_when: >-
       Use for long-horizon coding, careful diagnosis, or a second review when the worker has time to
       gather evidence before editing. Firsthand comparisons report thorough reproduction and
@@ -144,6 +172,8 @@ moonshotai:
       - https://www.requesty.ai/blog/best-open-weight-models-for-agents
 z-ai:
   glm-5.3:
+    context_tokens: 1048576
+    search_routes: [openrouter]
     use_when: >-
       Use for multi-file engineering or a careful analysis that must identify what the worker cannot
       verify. Firsthand reports suggest it can spend more time reasoning before it takes action.
@@ -154,6 +184,8 @@ z-ai:
       - https://www.reddit.com/r/DeepSeek/comments/1xos7ah/v41_flash_1017_k31_pro_glm53_m31_flash_on_the/
 deepseek:
   deepseek-v4.1-flash-1017:
+    context_tokens: 1048576
+    search_routes: [openrouter]
     use_when: >-
       Use for fast, bounded coding work with a clear feedback loop, such as reproducing a failing
       test and iterating on a targeted fix. Firsthand comparisons report quick tool use and frequent
