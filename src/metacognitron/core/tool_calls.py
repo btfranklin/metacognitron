@@ -1,13 +1,16 @@
 """Build tool definitions and check the model and host parts of each exchange."""
 
 import json
+from importlib.resources import files
 from typing import Any
 
 from .models import ModelReply
 from .provider import ToolSet
 
 
-def tool_definitions(tools: ToolSet | None) -> list[dict[str, Any]]:
+def tool_definitions(
+    tools: ToolSet | None, *, request_search: bool = False
+) -> list[dict[str, Any]]:
     definitions = [
         {
             "type": "function",
@@ -70,6 +73,21 @@ def tool_definitions(tools: ToolSet | None) -> list[dict[str, Any]]:
     ]
     if tools is not None:
         definitions.extend(tools.definitions())
+    if request_search:
+        definitions.append({
+            "type": "function",
+            "name": "request_web_search",
+            "description": files("metacognitron.core").joinpath(
+                "prompts/request-web-search.md"
+            ).read_text().strip(),
+            "parameters": {
+                "type": "object",
+                "properties": {"query": {"type": "string", "minLength": 1}},
+                "required": ["query"],
+                "additionalProperties": False,
+            },
+            "strict": True,
+        })
     names = [tool["name"] for tool in definitions]
     if len(names) != len(set(names)):
         raise ValueError("Tool names must be unique across host and context tools.")

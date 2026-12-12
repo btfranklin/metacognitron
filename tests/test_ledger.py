@@ -201,3 +201,12 @@ def test_search_reservation_includes_content_and_the_route_fee(tmp_path):
     for route, fee in (("openai", "0.01"), ("openrouter", "0.007")):
         quote = ledger.web_search_reserve(route, "openai/gpt-6.2-sol", 1000, 256)
         assert Decimal(fee) < quote < Decimal("2")
+
+
+def test_search_reserve_does_not_count_cache_writes_on_the_prompt_twice(tmp_path):
+    ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
+    for inputs in (1000, 15000):
+        extra = ledger.web_search_reserve("openai", "openai/gpt-6.3-astra", inputs, 4096)
+        assert extra == Decimal("1.29")
+    # Search content can push the combined request into long-context pricing.
+    assert ledger.web_search_reserve("openai", "gpt-6.3-astra", 150000, 4096) > extra

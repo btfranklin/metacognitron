@@ -77,7 +77,7 @@ Pass `web_search=False` to `Engine.resume` to turn it off.
 
 Use a search-capable model with `OpenAIProvider` or with
 `ChatCompletionsProvider("openrouter", api_key, client)`. For OpenRouter, use a
-qualified model ID such as `openai/gpt-6.2-sol`. Each request permits one hosted search.
+qualified model ID such as `openai/gpt-6.2-sol`.
 The direct Google Chat adapter does not support hosted search.
 
 Use `reply.web_search` after `await agent.step()` to inspect the provider's search
@@ -86,8 +86,13 @@ the `web_search` field of each saved `model_reply` event. The answer is still a 
 Use the cited URLs to show clickable sources with the answer. An empty list means
 the provider supplied no search evidence for that reply.
 
-The budget check reserves funds for the search and the model tokens it can add.
-The expense ledger uses the OpenRouter receipt or the estimated OpenAI charge.
+For a multi-turn task, the agent calls `request_web_search` with a query. The harness
+checks the budget for one hosted search on the next model call. Other calls need
+only the model budget. The request for search uses a model turn. With `max_calls=1`,
+the harness offers hosted search directly and checks the full cost before that call.
+
+The search reserve covers the tool fee and the tokens the provider can add. The
+expense ledger uses the OpenRouter receipt or the estimated OpenAI charge.
 See [OpenAI web search](https://developers.openai.com/api/docs/guides/tools-web-search)
 and [OpenRouter web search](https://openrouter.ai/docs/guides/features/server-tools/web-search).
 

@@ -140,11 +140,13 @@ class ExpenseLedger:
         full = self.estimate(name, Usage(combined_inputs, outputs + extra_outputs,
                                          cache_write_tokens=combined_inputs))
         fresh = self.estimate(name, Usage(combined_inputs, outputs + extra_outputs))
+        # The ordinary quote already covers the higher of fresh and cache-write input.
         baseline = self.estimate(name, Usage(inputs, outputs))
-        if full is None or fresh is None or baseline is None:
+        write = self.estimate(name, Usage(inputs, outputs, cache_write_tokens=inputs))
+        if full is None or fresh is None or baseline is None or write is None:
             raise ValueError(f"No verified search price for model {model}.")
         call_fee = Decimal(self.rate_data["web_search"][route]["per_call_usd"])
-        return call_fee + max(full, fresh) - baseline
+        return call_fee + max(full, fresh) - max(baseline, write)
 
     def record(
         self, run_id: str, agent_id: str, reply: ModelReply, request_id: str | None = None

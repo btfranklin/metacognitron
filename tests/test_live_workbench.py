@@ -1,6 +1,7 @@
 import asyncio
 import json
 from dataclasses import replace
+from decimal import Decimal
 from uuid import uuid4
 
 import httpx
@@ -67,8 +68,13 @@ async def test_hosted_search_retention_and_run_options_survive_restart(tmp_path)
         body = json.loads(request.content)
         requests.append(body)
         assert body["model"] == "gpt-6-luna"
-        assert any(tool["type"] == "web_search" for tool in body["tools"])
+        hosted = any(tool["type"] == "web_search" for tool in body["tools"])
+        assert hosted == (len(requests) == 2)
         if len(requests) == 1:
+            return model_response(
+                body, [function("request_web_search", {"query": "IANA example domains"})]
+            )
+        if len(requests) == 2:
             return model_response(
                 body,
                 [
@@ -85,7 +91,7 @@ async def test_hosted_search_retention_and_run_options_survive_restart(tmp_path)
                     function("edit_context", {"content": result, "expected_revision": 1}),
                 ],
             )
-        if len(requests) == 2:
+        if len(requests) == 3:
             return model_response(
                 body,
                 [
@@ -119,6 +125,11 @@ async def test_hosted_search_retention_and_run_options_survive_restart(tmp_path)
         assert swarm.get_agent(agent_id)["status"] == "completed"
         events = (await client.get("/api/state")).json()["events"]
         (search,) = [event for event in events if event["kind"] == "web.search"]
+        search_charges = [
+            Decimal(row["web_search_fee_usd"]) for row in swarm.ledger.records()
+            if "web_search_fee_usd" in row
+        ]
+        assert search_charges == [Decimal("0.01")]
         assert search["payload"]["sources"][0]["url"] == SOURCE
         assert search["payload"]["queries"] == ["IANA example domains"]
         (edit,) = [event for event in events if event["kind"] == "context.edited"]
@@ -148,13 +159,13 @@ async def test_hosted_search_retention_and_run_options_survive_restart(tmp_path)
         )
         assert response.status_code == 200
         await asyncio.wait_for(swarm.jobs[agent_id], timeout=5)
-        assert len(requests) == 4
+        assert len(requests) == 5
         assert swarm.engines[agent_id].limits.max_calls == 5
         assert str(swarm.engines[agent_id].limits.max_cost_usd) == "1.2"
         assert swarm.get_agent(agent_id)["status"] == "completed"
         events = (await client.get("/api/state")).json()["events"]
         assert [event["id"] for event in events if event["kind"] == "web.search"] == [search["id"]]
-        assert len(swarm.ledger.records()) == 4
+        assert len(swarm.ledger.records()) == 5
     finally:
         await client.aclose()
         await swarm.close()
@@ -222,7 +233,8 @@ async def test_search_delegation_filters_worker_models_and_inherits_options(tmp_
         assert request.url.path.endswith("/responses")
         body = json.loads(request.content)
         calls.append(body)
-        assert any(tool["type"] == "web_search" for tool in body["tools"])
+        assert not any(tool["type"] == "web_search" for tool in body["tools"])
+        assert any(tool.get("name") == "request_web_search" for tool in body["tools"])
         if len(calls) == 1:
             return model_response(
                 body,
@@ -239,7 +251,7 @@ async def test_search_delegation_filters_worker_models_and_inherits_options(tmp_
                 "text": "Delegate a research task.",
                 "web_search": True,
                 "max_calls": 7,
-                "max_cost_usd": "1.5",
+                "max_cost_usd": "0.20",
             },
         )
         assert response.status_code == 200
@@ -249,11 +261,85 @@ async def test_search_delegation_filters_worker_models_and_inherits_options(tmp_
             "model": SOL,
             "web_search": True,
             "max_calls": 7,
-            "max_cost_usd": "1.5",
+            "max_cost_usd": "0.20",
         }
         assert worker["status"] == "completed"
         assert any(body["model"] == "gpt-6.2-sol" for body in calls)
         assert not any(event["kind"] == "web.search" for event in swarm.records.events())
+    finally:
+        await client.aclose()
+        await swarm.close()
+
+
+@pytest.mark.parametrize(
+    ("run_limit", "team_limit", "search", "block"),
+    [
+        ("0.50", "0.50", False, None),
+        ("2", "10", True, None),
+        ("0.50", "10", True, "run"),
+        ("2", "0.50", True, "team"),
+    ],
+)
+async def test_astra_search_reservation_uses_requested_tier(
+    tmp_path, monkeypatch, run_limit, team_limit, search, block
+):
+    # Use the same offline byte count on machines with a tokenizer cache.
+    monkeypatch.setenv("TIKTOKEN_CACHE_DIR", "")
+    settings = Settings(
+        tmp_path / "project", tmp_path / "state", api_key="key",
+        model="openai/gpt-6.3-astra", swarm_budget=Decimal(team_limit),
+    )
+    app = create_app(settings)
+    swarm = app.state.swarm
+    requests = []
+
+    def reply(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        assert body["service_tier"] == "default"
+        hosted = any(tool["type"] == "web_search" for tool in body["tools"])
+        assert hosted == (search and len(requests) == 2)
+        assert (swarm.reserved_usd > 1) == hosted
+        if len(requests) == 1:
+            action = function("read_team", {})
+            if search:
+                action = function("request_web_search", {"query": "team research"})
+            result = model_response(body, [action]).json()
+            result["usage"] = {
+                "input_tokens": 6750,
+                "input_tokens_details": {"cache_write_tokens": 6747},
+                "output_tokens": 14,
+            }
+            return httpx.Response(200, json=result)
+        return model_response(body, [message("Team checked.")])
+
+    client = await connect(app, reply)
+    try:
+        atlas = swarm.create_agent("Atlas", "Builder")
+        swarm.create_agent("Sage", "Researcher")
+        swarm.create_agent("Relay", "Reviewer")
+        response = await client.post(
+            f"/api/agents/{atlas['id']}/task",
+            json={
+                "text": "Read the team roster and report which agents can help with research.",
+                "web_search": True,
+                "max_cost_usd": run_limit,
+            },
+        )
+        assert response.status_code == 200
+        await asyncio.wait_for(swarm.jobs[atlas["id"]], timeout=5)
+        rows = swarm.ledger.records()
+        assert Decimal(rows[0]["cost_usd"]) == Decimal("0.068054")
+        assert "web_search_fee_usd" not in rows[0]
+        assert swarm.reserved_usd == 0
+        if block:
+            assert atlas["status"] == "blocked"
+            assert len(rows) == len(requests) == 1
+            assert f"{block} cost limit leaves $0.431946" in atlas["error"]
+            assert "for possible web search" in atlas["error"]
+        else:
+            assert atlas["status"] == "completed"
+            assert len(rows) == len(requests) == 2
     finally:
         await client.aclose()
         await swarm.close()

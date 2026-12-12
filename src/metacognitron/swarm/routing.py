@@ -48,6 +48,11 @@ class ModelRoutes:
             return native
         return "openrouter" if self.settings.openrouter_key else None
 
+    def service_tier_for(self, model: str) -> str | None:
+        if self.route(model) == "openai":
+            return OpenAIProvider.service_tier_for(model)
+        return None
+
     def search_route(self, model: str) -> str | None:
         route = self.route(model)
         profile = self.catalog.get(canonical(model))

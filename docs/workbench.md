@@ -32,7 +32,12 @@ model, search permission, and limits. Use **Message** to steer the task. Pause t
 effect at a model or tool boundary.
 
 Select **Hosted web search** in the task form to let the agent search through a
-supported route. When the provider reports a completed action or returns citations,
+supported route. On a multi-turn task, the agent requests search for one subsequent
+model call. Only that call needs the search reserve. With a one-call limit, the
+workbench checks the search reserve before the only call. If the run or team budget
+cannot cover the reserve, the workbench stops before sending the request.
+
+When the provider reports a completed action or returns citations,
 a light pulse goes from the teal gateway to the agent. Select a recorded source
 at the gateway to open its page. The expense log includes the search charge.
 

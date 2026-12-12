@@ -517,6 +517,20 @@ async def test_cost_limit_reserves_full_request_before_provider_call(tmp_path: P
 
 
 @pytest.mark.asyncio
+async def test_unspecified_tier_still_reserves_the_higher_rate(tmp_path: Path) -> None:
+    provider = FakeProvider([])
+    engine = setup(tmp_path, provider, limits=Limits(max_cost_usd=Decimal("0.003")))
+    engine.token_counter = lambda _: 1000
+
+    with pytest.raises(RunLimitError, match=r"run cost limit leaves \$0.003000") as error:
+        await engine.step()
+
+    assert "$0.004346" in str(error.value)
+    assert "web search" not in str(error.value)
+    assert provider.requests == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("with_tool", [False, True])
 async def test_response_waits_for_new_decision_after_user_correction(
     tmp_path: Path, with_tool: bool
@@ -836,19 +850,71 @@ async def test_hosted_search_grant_and_evidence_survive_a_checkpoint(tmp_path):
 
     citation = {"url": "https://example.org/", "title": "Example"}
     evidence = [{"action": "search", "citations": [citation]}]
-    provider = SearchProvider([replace(reply("search", text="Example"), web_search=evidence)])
+    provider = SearchProvider([
+        reply("prepare", [ToolCall("ask", "request_web_search", {"query": "example"})]),
+        replace(reply("search", text="Example"), web_search=evidence),
+    ])
     args = dict(
         run_id="research", agent_id="reader", task="Find a source.", provider=provider,
         model="gpt-6.2-sol", store=RunStore(tmp_path / "run"),
         ledger=ExpenseLedger(tmp_path / "expenses.jsonl"),
     )
     engine = Engine(**args, web_search=True)
+    await engine.step()
     await engine.checkpoint()
+    assert not Engine.resume(**args, web_search=False)._model_request().web_search
     resumed = Engine.resume(**args)
     assert await resumed.run() == "Example"
-    assert provider.requests[0].web_search
-    event = next(e for e in engine.store.events() if e["kind"] == "model_reply")
-    assert event["payload"]["web_search"] == evidence
+    assert [r.web_search for r in provider.requests] == [False, True]
+    replies = [e["payload"] for e in engine.store.events() if e["kind"] == "model_reply"]
+    assert [r["web_search"] for r in replies] == [[], evidence]
+
+
+@pytest.mark.parametrize("route", ["openai", "openrouter"])
+async def test_single_call_search_is_direct_and_still_budgeted(tmp_path, route):
+    class SearchProvider(FakeProvider):
+        backend = route
+        supports_web_search = True
+
+    provider = SearchProvider([reply("search", text="Found.")])
+    ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
+    for name, limit in [("low", "0.10"), ("enough", "1.50")]:
+        engine = Engine(
+            name, "reader", "Find a source.", provider, RunStore(tmp_path / name), ledger,
+            model="openai/gpt-6.2-sol", web_search=True, token_counter=lambda _: 1000,
+            limits=Limits(max_calls=1, output_tokens=256, max_cost_usd=Decimal(limit)),
+        )
+        if name == "low":
+            with pytest.raises(RunLimitError, match="possible web search"):
+                await engine.run()
+            assert not provider.requests
+        else:
+            assert await engine.run() == "Found."
+    (request,) = provider.requests
+    assert request.web_search
+    assert all(t["name"] != "request_web_search" for t in request.tools)
+
+
+@pytest.mark.parametrize("route", ["openai", "openrouter"])
+async def test_search_is_enabled_for_one_requested_turn_only(tmp_path, route):
+    class SearchProvider(FakeProvider):
+        backend = route
+        supports_web_search = True
+
+    provider = SearchProvider([
+        reply("ask", [ToolCall("query", "request_web_search", {"query": "example"})]),
+        reply("search", [ToolCall("read", "read_context", {})]),
+        reply("finish", text="Done."),
+    ])
+    engine = Engine(
+        "run", "reader", "Find a source.", provider, RunStore(tmp_path / "run"),
+        ExpenseLedger(tmp_path / "expenses"), model="openai/gpt-6.2-sol", web_search=True,
+    )
+    assert await engine.run() == "Done."
+    assert [r.web_search for r in provider.requests] == [False, True, False]
+    assert [
+        any(tool["name"] == "request_web_search" for tool in r.tools) for r in provider.requests
+    ] == [True, False, True]
 
 
 async def test_unsupported_hosted_search_stops_before_dispatch(tmp_path):

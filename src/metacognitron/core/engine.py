@@ -31,6 +31,16 @@ class RunStoppedError(RuntimeError):
 class RunLimitError(RunStoppedError):
     """The run cannot continue within its configured limits."""
 
+    @classmethod
+    def reservation(
+        cls, amount: Decimal, remaining: Decimal, search: Decimal, *, scope: str
+    ) -> RunLimitError:
+        detail = f" including ${search:.6f} for possible web search" if search else ""
+        return cls(
+            f"The {scope} cost limit leaves ${remaining:.6f}. "
+            f"The next request needs a reserve of ${amount:.6f}{detail}."
+        )
+
 
 class Engine:
     def __init__(
@@ -63,6 +73,7 @@ class Engine:
         self.model = model
         self.model_route = model_route
         self.web_search = web_search
+        self._search_requested = False
         self._tail_model: str | None = None
         self._tail_route: str | None = None
         self.on_event = on_event
@@ -89,7 +100,7 @@ class Engine:
         )
 
     def _definitions(self) -> list[dict[str, Any]]:
-        return tool_definitions(self.tools)
+        return tool_definitions(self.tools, request_search=self.web_search)
 
     def _record_event(self, kind: str, payload: dict[str, Any]) -> None:
         self.store.append(kind, payload)
@@ -115,6 +126,7 @@ class Engine:
             self._system_prompt = f"{self._system_prompt}\n\n{addition}"
 
     def steer(self, text: str) -> None:
+        self._search_requested = False
         self.context.add_constraint(text)
         self.context.revision += 1
         self._record_event("steering", {"text": text, "revision": self.context.revision})
@@ -190,13 +202,18 @@ class Engine:
         return len(serialized.encode("utf-8"))
 
     def _model_request(self) -> ModelRequest:
+        # A single-call run has no separate turn to request hosted search.
+        search = self.web_search and (self.limits.max_calls == 1 or self._search_requested)
+        tools = self._tool_definitions
+        if self.web_search and (search or self.calls_used + 1 >= self.limits.max_calls):
+            tools = [tool for tool in tools if tool["name"] != "request_web_search"]
         return ModelRequest(
             instructions=self._system_prompt,
             input=self._input(),
-            tools=self._tool_definitions,
+            tools=tools,
             max_output_tokens=self.limits.output_tokens,
             model=self.model,
-            web_search=self.web_search,
+            web_search=search,
         )
 
     def _request(self) -> ModelRequest:
@@ -255,21 +272,25 @@ class Engine:
         framing_margin = 256 + 8 * (len(request.input) + len(request.tools))
         input_tokens = max(0, estimate - request.max_output_tokens - framing_margin)
         rate_model = request.model.split("/", 1)[-1]
+        # Keep the higher rate when the provider does not specify a tier.
+        tier_for = getattr(self.provider, "service_tier_for", None)
+        tier = "default" if tier_for and tier_for(request.model) == "default" else "fast"
         fresh_quote = self.ledger.estimate(
             rate_model,
             Usage(input_tokens=input_tokens, output_tokens=request.max_output_tokens),
-            service_tier="fast",
+            service_tier=tier,
         )
         write_quote = self.ledger.estimate(
             rate_model,
             Usage(input_tokens, request.max_output_tokens, cache_write_tokens=input_tokens),
-            service_tier="fast",
+            service_tier=tier,
         )
         quotes = [value for value in (fresh_quote, write_quote) if value is not None]
         quote = max(quotes) if quotes else None
         if quote is None and getattr(self.provider, "backend", None) == "openrouter":
             raise RunLimitError("No verified price for this OpenRouter model.")
-        if request.web_search:
+        search_reserve = Decimal("0")
+        if self.web_search:
             route_resolver = getattr(self.provider, "search_route", None)
             if route_resolver is not None:
                 route = route_resolver(request.model)
@@ -279,17 +300,20 @@ class Engine:
                 route = None
             if route not in {"openai", "openrouter"}:
                 raise RunLimitError("Hosted web search requires a supported provider route.")
-            try:
-                search_reserve = self.ledger.web_search_reserve(
-                    route, request.model, input_tokens, request.max_output_tokens
-                )
-            except ValueError as exc:
-                raise RunLimitError(str(exc)) from exc
             if quote is None:
                 raise RunLimitError("No verified price for this search model.")
-            quote += search_reserve
+            if request.web_search:
+                try:
+                    search_reserve = self.ledger.web_search_reserve(
+                        route, request.model, input_tokens, request.max_output_tokens
+                    )
+                except ValueError as exc:
+                    raise RunLimitError(str(exc)) from exc
+                quote += search_reserve
         if cost is not None and quote is not None and cost + quote > self.limits.max_cost_usd:
-            raise RunLimitError("The next request would exceed the run cost limit.")
+            raise RunLimitError.reservation(
+                quote, self.limits.max_cost_usd - cost, search_reserve, scope="run"
+            )
 
     async def run(self) -> str:
         """Run to completion and save a checkpoint at each turn boundary."""
@@ -345,6 +369,7 @@ class Engine:
             raise
 
         self._response_instructions = self._protected_instructions()
+        self._search_requested = False
         self.calls_used += 1
         route = self.model_route(request.model) if self.model_route else None
         self._record_event(
@@ -478,6 +503,10 @@ class Engine:
         try:
             validate_reply_calls(reply)
             for call in reply.calls:
+                if self.web_search and call.name == "request_web_search" and not any(
+                    tool["name"] == call.name for tool in request.tools
+                ):
+                    raise ValueError("This turn cannot request another hosted search.")
                 if call.id in self._action_states and not self.store.matches_action(
                     call.id, call.name, call.arguments
                 ):
@@ -621,6 +650,13 @@ class Engine:
                 },
             )
             return text
+
+        if self.web_search and call.name == "request_web_search":
+            query = call.arguments.get("query")
+            if not isinstance(query, str) or not query.strip() or len(call.arguments) != 1:
+                return "Search request rejected. Supply a nonempty query."
+            self._search_requested = True
+            return "Hosted search requested for the next call. No search has run yet."
 
         if call.name == "read_context":
             return json.dumps({"revision": self.context.revision, "working": self.context.working})
@@ -858,6 +894,7 @@ class Engine:
             "task": self.context.task,
             "instructions": self._system_prompt,
             "web_search": self.web_search,
+            "search_requested": self._search_requested,
             "requires_completion_validator": self.completion_validator is not None,
             "context": self.context.snapshot(),
             "tail": self.tail,
@@ -936,6 +973,7 @@ class Engine:
             completion_validator,
             web_search=state.get("web_search", False) if web_search is None else web_search,
         )
+        engine._search_requested = engine.web_search and state.get("search_requested", False)
         engine.context = Context.restore(state["context"])
         engine._system_prompt = state["instructions"]
         engine.tail = list(state.get("tail", []))
@@ -977,6 +1015,7 @@ class Engine:
                     engine.calls_used, int(payload["request_id"].rsplit(":", 1)[-1])
                 )
             elif event["kind"] == "steering":
+                engine._search_requested = False
                 engine.context.add_constraint(payload["text"])
                 engine.context.revision = int(payload["revision"])
             elif event["kind"] in {

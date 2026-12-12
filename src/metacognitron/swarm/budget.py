@@ -17,6 +17,10 @@ class BudgetedProvider:
     def __init__(self, swarm: "Swarm", provider: Any, agent_id: str, run_id: str):
         self.swarm, self.provider, self.agent_id, self.run_id = swarm, provider, agent_id, run_id
 
+    def service_tier_for(self, model: str) -> str | None:
+        tier_for = getattr(self.provider, "service_tier_for", None)
+        return tier_for(model) if tier_for else None
+
     def search_route(self, model: str) -> str | None:
         return self.swarm._search_route(model)
 
@@ -38,10 +42,12 @@ class BudgetedProvider:
         return min(available, cap - Decimal(run["total_usd"]))
 
     @asynccontextmanager
-    async def reserve(self, amount: Decimal):
+    async def reserve(self, amount: Decimal, search: Decimal = Decimal("0")):
         async with self.swarm.budget_lock:
-            if amount > self.available_budget():
-                raise RunLimitError("The next request could exceed the cost budget.")
+            remaining = self.available_budget()
+            if amount > remaining:
+                scope = "team" if remaining == self.swarm_budget() else "run"
+                raise RunLimitError.reservation(amount, remaining, search, scope=scope)
             self.swarm.reserved_usd += amount
         try:
             yield
@@ -81,17 +87,18 @@ class BudgetedProvider:
                     "This model has no verified price. Add a rate before running it."
                 )
             reserve = max(q for q in quotes if q is not None)
+        search = Decimal("0")
         if request.web_search:
             route = self.search_route(request.model)
             if route is None:
                 raise RunLimitError(f"Hosted web search is unavailable for {request.model}.")
             try:
-                reserve += ledger.web_search_reserve(
+                search = ledger.web_search_reserve(
                     route, request.model, input_bound, request.max_output_tokens
                 )
             except ValueError as exc:
                 raise RunLimitError(str(exc)) from exc
-        async with self.reserve(reserve):
+        async with self.reserve(reserve + search, search):
             if isinstance(self.provider, ModelRoutes):
                 reply = await self.provider.dispatch(request, self.run_id, ledger)
             else:

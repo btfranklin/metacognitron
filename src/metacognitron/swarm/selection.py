@@ -271,7 +271,7 @@ async def select_worker(
         if engine.web_search and search_route is None:
             continue
         price = routes.quote(model, engine.ledger, inputs, outputs)
-        if engine.web_search and search_route is not None:
+        if engine.web_search and engine.limits.max_calls == 1 and search_route is not None:
             price += engine.ledger.web_search_reserve(search_route, model, inputs, outputs)
         if price <= available:
             quotes[model] = price

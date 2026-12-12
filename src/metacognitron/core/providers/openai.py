@@ -33,6 +33,10 @@ class OpenAIProvider:
         if self.owns_client:
             await self.client.aclose()
 
+    @staticmethod
+    def service_tier_for(model: str) -> str:
+        return "default"
+
     async def complete(self, request: ModelRequest) -> ModelReply:
         headers = {"Authorization": f"Bearer {self.api_key}"}
         if self.organization:
@@ -49,7 +53,7 @@ class OpenAIProvider:
             "truncation": "disabled",
             "parallel_tool_calls": False,
             "include": ["reasoning.encrypted_content"],
-            "service_tier": "default",
+            "service_tier": self.service_tier_for(request.model),
         }
         if request.web_search:
             body["tools"] = [*request.tools, {"type": "web_search", "search_context_size": "low"}]

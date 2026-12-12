@@ -15,6 +15,8 @@ from metacognitron.swarm.settings import Settings
     ("openai", "google", "router", "target", "route"),
     [
         ("a", "g", "r", "google/gemini-4-hydrogen", "google"),
+        ("a", "", "r", "openai/gpt-6.3-astra", "openai"),
+        ("", "", "r", "openai/gpt-6.3-astra", "openrouter"),
         ("a", "", "r", "google/gemini-4-hydrogen", "openrouter"),
         ("", "", "r", "openai/gpt-6.2-sol", "openrouter"),
         ("", "g", "", "openai/gpt-6.2-sol", None),
@@ -27,6 +29,7 @@ async def test_direct_key_has_priority(tmp_path, openai, google, router, target,
     routes = ModelRoutes(settings)
     try:
         assert routes.route(target) == route
+        assert routes.service_tier_for(target) == ("default" if route == "openai" else None)
         assert routes.policy == "fixed"
     finally:
         await routes.close()
