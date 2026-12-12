@@ -66,7 +66,7 @@ class TeamTools:
             definition(
                 "delegate_task",
                 "Create a worker for a bounded task when no suitable existing agent is available. "
-                "Prefer assign_task to reuse an available peer.",
+                "Name the worker for its job. Use a distinct name of up to 48 characters.",
                 {"name": STRING, "task": STRING},
             ),
             definition(

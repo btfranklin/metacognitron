@@ -31,7 +31,7 @@ export function activity(a: Agent, events: SwarmEvent[]): string {
     const labels: Record<string,string> = {
       read_file: file ? `Reading ${file}` : 'Reading a file', write_file: file ? `Writing ${file}` : 'Writing a file',
       search_files: 'Searching files', list_files: 'Checking files', apply_patch: 'Editing files', replace_text: 'Editing files',
-      publish_context: 'Sharing a note', read_shared_context: 'Reading shared notes', delegate_task: 'Assigning work',
+      publish_context: 'Sharing a note', read_shared_context: 'Reading shared notes', delegate_task: 'Creating a worker',
       message_agent: 'Sending a message', assign_task: 'Assigning work', wait_for_agent: 'Waiting for results',
       read_team: 'Checking team status', inspect_agent: 'Checking a teammate', run_command: 'Running a command',
     };

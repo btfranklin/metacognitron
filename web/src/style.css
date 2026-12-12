@@ -235,8 +235,7 @@ textarea.field { min-height: 108px; resize: vertical; line-height: 1.5; }
 }
 #first-task::placeholder { color: #bcc3ca; }
 #first-step { margin: 0; color: #c7cfd4; line-height: 1.35; overflow-wrap: anywhere; }
-.scene-start-actions { display: grid; grid-template-columns: repeat(2, auto); gap: 6px; }
-.scene-start-actions [data-action="workspace"] { grid-column: 1 / -1; }
+.scene-start-actions { display: grid; gap: 6px; }
 .scene-start .button { min-height: 44px; white-space: nowrap; flex: none; }
 .scene-start .button:not(.secondary) { color: #ffe4b5; border-color: var(--brass); }
 .provider-help {

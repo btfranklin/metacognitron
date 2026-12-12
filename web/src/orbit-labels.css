@@ -33,8 +33,13 @@
   background: var(--agent-light);
   box-shadow: 0 0 8px color-mix(in srgb, var(--agent-light), transparent 48%);
 }
-.orbit-label :is(strong, span) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.orbit-label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .orbit-label strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
   color: #fffdfa;
   font-size: 1.46em;
   font-weight: 650;

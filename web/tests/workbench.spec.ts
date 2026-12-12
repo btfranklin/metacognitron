@@ -44,7 +44,27 @@ const test = base.extend<{ server: string; emptyWorkbench: boolean; reader: bool
 test.describe('task links', () => {
   test.use({ emptyWorkbench: true, reader: true });
 
-  test('a task link opens an editable draft and waits for Start task to create the team', async ({ page, server, request }) => {
+  test('a typed task starts with one coordinator and reuses it on reload', async ({ page, server, request }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto(server);
+    await page.getByLabel('Project task').fill('Inspect the rules');
+    await page.getByRole('button', { name: 'Review task' }).click();
+    const dialog = page.getByRole('dialog', { name: 'New task' });
+    await expect(dialog.getByLabel('Task', { exact: true })).toHaveValue('Inspect the rules');
+    await dialog.getByRole('button', { name: 'Start task' }).click();
+    await expect(page.locator('#progress')).toHaveText('Checked the rule.');
+    await page.goto(`${server}/?task=Inspect%20again`);
+    const followUp = page.getByRole('dialog', { name: 'Assign task · Task lead' });
+    await expect(followUp).toBeVisible();
+    await expect(followUp.getByLabel('Lead agent name')).toHaveCount(0);
+    await followUp.getByRole('button', { name: 'Start task' }).click();
+    await expect(followUp).toBeHidden();
+    const state = await (await request.get(`${server}/api/state`)).json();
+    expect(state.agents).toHaveLength(1);
+    expect(state.agents[0]).toMatchObject({ name: 'Task lead', task: 'Inspect again' });
+  });
+
+  test('a task link waits for Start task and creates only the named lead', async ({ page, server, request }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.setViewportSize({ width: 375, height: 720 });
     const task = 'Build a full working simulation of the Antikythera mechanism';
@@ -53,6 +73,9 @@ test.describe('task links', () => {
     const field = dialog.getByLabel('Task', { exact: true });
     const start = dialog.getByRole('button', { name: 'Start task' });
     await expect(field).toHaveValue(task);
+    const lead = dialog.getByLabel('Lead agent name');
+    await expect(lead).toHaveValue('Task lead');
+    await lead.fill('Physics lead');
     await expect(start).toBeInViewport({ ratio: 1 });
     const before = await (await request.get(`${server}/api/state`)).json();
     expect(before.agents).toHaveLength(0);
@@ -63,7 +86,8 @@ test.describe('task links', () => {
     await expect(page.locator('#progress')).toHaveText('Checked the rule.');
     await expect(page).toHaveURL(`${server}/?keep=1#orbit`);
     const after = await (await request.get(`${server}/api/state`)).json();
-    expect(after.agents.map((a: { name: string }) => a.name)).toEqual(['Atlas', 'Sage', 'Relay']);
+    expect(after.agents).toHaveLength(1);
+    expect(after.agents[0]).toMatchObject({ name: 'Physics lead', role: 'Coordinator' });
     expect(after.agents[0].task).toBe('Check the collision rule');
     expect(after.missions).toHaveLength(1);
     await page.reload();
@@ -81,7 +105,7 @@ test.describe('empty workbench', () => {
     await page.goto(server);
     const launch = page.getByRole('region', { name: 'Start workbench' });
     const inspector = page.getByRole('complementary', { name: 'Agent details and activity' });
-    await expect(launch.getByRole('button', { name: 'Create team', exact: true })).toBeVisible();
+    await expect(launch.getByRole('button', { name: 'Review task' })).toBeDisabled();
     await expect(inspector).toBeHidden();
     const project = launch.getByLabel('Project task');
     await expect(project).toHaveValue('');
@@ -94,7 +118,7 @@ test.describe('empty workbench', () => {
     await dialog.getByLabel('Name', { exact: true }).fill('Iris');
     await dialog.getByLabel('Role', { exact: true }).fill('Researcher');
     await dialog.getByRole('button', { name: 'Create agent', exact: true }).click();
-    await expect(launch.getByRole('button', { name: 'Create team' })).toBeHidden();
+    await expect(launch.getByRole('button', { name: 'New agent' })).toBeHidden();
     await expect(project).toHaveValue('Inspect the workspace');
     await expect(launch.getByRole('button', { name: 'Review task' })).toBeDisabled();
     await page.getByRole('button', { name: 'Team', exact: true }).click();

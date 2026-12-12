@@ -83,7 +83,7 @@
   display: inline-flex; align-items: center; max-width: 88%; gap: 14px; color: #fffaf0; text-shadow: inherit;
   font-size: clamp(23px,2.25vw,38px); font-weight: 650; line-height: 1.22; text-align: left;
 }
-#mission-title span, .journal-row :is(span,strong) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#mission-title span, .journal-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #mission-title i { color: #d2b27d; font-size: .75em; font-style: normal; align-self: baseline; }
 #mission-title:hover, #alerts { color: var(--gold); }
 #alerts { font-size: 14px; margin-left: 12px; }
@@ -116,6 +116,7 @@
   gap: 12px; min-height: clamp(38px,5.05vh,58px); padding: 4px 0; border: 0; border-top: var(--rim);
   background: transparent; text-align: left; font-size: clamp(14px,1.17vw,19px); color: #e4e7e8;
 }
+.journal-row strong { overflow-wrap: anywhere; }
 .journal-row time { font: .86em var(--font-mono); color: #a2abb6; }
 .journal-row i { font-size: 24px; font-style: normal; text-align: right; }
 #journal-rows { min-height: clamp(114px,15.15vh,174px); }

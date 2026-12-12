@@ -306,7 +306,7 @@ export class SwarmScene {
   }
 
   agentColor(agent: Agent): string {
-    const color = agent.id === this.selectedId ? 0xffbd68 : crystalColors[this.shapeForRole(agent.role)];
+    const color = agent.id === this.selectedId ? 0xffbd68 : crystalColors[this.shapeForAgent(agent)];
     return '#' + color.toString(16).padStart(6, '0');
   }
 
@@ -390,7 +390,7 @@ export class SwarmScene {
         this.agentGroup.add(form.root);
       }
       old.delete(agent.id);
-      const shape = this.shapeForRole(agent.role);
+      const shape = this.shapeForAgent(agent);
       if (form.shape !== shape) {
         const geometry = this.shapeGeometry(shape);
         form.body.geometry.dispose();
@@ -654,8 +654,8 @@ export class SwarmScene {
     this.scene.add(this.contextColumn);
   }
 
-  private shapeForRole(role: string): AgentShape {
-    const name = role.trim().toLowerCase();
+  private shapeForAgent(agent: Agent): AgentShape {
+    const name = (agent.role === 'Worker' ? agent.name : agent.role).trim().toLowerCase();
     if (Object.hasOwn(roleShapes, name)) return roleShapes[name];
     let hash = 0;
     for (const letter of name) hash = (hash * 31 + letter.charCodeAt(0)) >>> 0;
@@ -720,7 +720,7 @@ export class SwarmScene {
   private makeForm(agent: Agent, position: THREE.Vector3, index: number): AgentForm {
     const root = new THREE.Group();
     const visual = new THREE.Group();
-    const shape = this.shapeForRole(agent.role);
+    const shape = this.shapeForAgent(agent);
     const color = crystalColors[shape];
     const opening = { value: 0 };
     const material = new THREE.ShaderMaterial({

@@ -124,6 +124,7 @@
   text-transform: uppercase;
 }
 
+.task-controls > .form-field { margin: 10px 0 0; }
 .task-model { padding: 10px 0; }
 .task-control-head { margin-bottom: 6px; }
 .task-route {
@@ -200,7 +201,7 @@
     height: min(630px, calc(100dvh - 24px));
     max-width: none;
   }
-  .task-entry textarea.field, .task-controls :is(select, input[type=number]) { font-size: 16px; }
+  .task-entry textarea.field, .task-controls :is(select, input:not([type=checkbox])) { font-size: 16px; }
 }
 
 @media (max-height: 570px) and (min-width: 651px) {

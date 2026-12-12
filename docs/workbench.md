@@ -31,8 +31,9 @@ to an empty string in the shell to disable the download and cache. If there is n
 verified data, each UTF-8 byte counts as one token. This can stop tasks early.
 
 Open [the local app](http://127.0.0.1:8765). Select **Choose workspace** to set the
-directory for file tools. Select **New agent** or **Create team**, then select an agent
-and assign a task. The task form lists models that can use the configured provider keys.
+directory for file tools. Enter a task and select **Review task**. You can change
+the lead agent name before you start. Use **New agent** to add an agent manually.
+The task form lists models that can use the configured provider keys.
 You can lower the model-call or cost limit for that run. A paused task keeps its
 model, search permission, and limits. Use **Message** to steer the task. Pause takes
 effect at a model or tool boundary.
@@ -55,13 +56,15 @@ add `?task=` and the URL-encoded assignment. For example, open the
 or [write a short story](http://127.0.0.1:8765/?task=Write%20a%20short%20story%20about%20a%20radio%20operator%20who%20receives%20tomorrow%27s%20news.).
 
 Review or edit the task, check the agent and run limits, then select **Start task**.
-If there are no agents, this creates the default team and assigns the task to Atlas.
+If there are no agents, this creates one coordinator. Its default name is **Task lead**.
+The coordinator can work alone, use available agents, or create workers. The agent
+that creates a worker chooses a short name that describes the job.
 The link supplies only the task text. All links use the same workspace and saved
 history. Keep private information out of URLs because browsers and servers can log them.
 
 For the Antikythera demo, use a clean workspace. A large file can exceed the
 default limit of 4,096 output tokens. To give the agents more room, start the
-workbench with these settings and select `openai/gpt-6.2-sol` for Atlas.
+workbench with these settings and select `openai/gpt-6.2-sol` for the lead agent.
 
 ```sh
 METACOGNITRON_CONTEXT_TOKENS=65536 METACOGNITRON_OUTPUT_TOKENS=12288 pdm run serve

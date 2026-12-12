@@ -59,7 +59,9 @@ async def test_delegate_selects_once_and_keeps_the_model(tmp_path, eligible, app
                     "type": "function_call",
                     "call_id": "create",
                     "name": "delegate_task",
-                    "arguments": json.dumps({"name": "Worker", "task": "Extract the answer."}),
+                    "arguments": json.dumps({
+                        "name": "Evidence analyst", "task": "Extract the answer."
+                    }),
                 }
             ]
         return httpx.Response(
@@ -90,6 +92,7 @@ async def test_delegate_selects_once_and_keeps_the_model(tmp_path, eligible, app
             assert peers == []
             return
         (worker,) = peers
+        assert worker["name"] == "Evidence analyst"
         assert worker["worker_model"] == expected
         assert expected.split("/", 1)[1] in models[1:]
         team = {peer["id"]: peer["model"] for peer in swarm.team(parent["id"])["agents"]}
@@ -103,6 +106,7 @@ async def test_delegate_selects_once_and_keeps_the_model(tmp_path, eligible, app
     routes.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
     restarted = Swarm(settings, routes)
     try:
+        assert restarted.get_agent(worker_id)["name"] == "Evidence analyst"
         restarted.start_task(worker_id, "Check a second answer.")
         await restarted.jobs[worker_id]
         assert models[-1] == expected.split("/", 1)[1]

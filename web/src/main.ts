@@ -221,12 +221,11 @@ function render(): void {
     const lead = selectedAgent();
     $('.scene-start-actions').hidden = !noAgents;
     const review = $<HTMLButtonElement>('#review-task');
-    review.hidden = !lead;
     review.disabled = !state.provider_ready;
     review.dataset.agentId = lead?.id ?? '';
     $('#first-step').textContent = lead
-      ? `${lead.name} will receive this task. You can edit it before you start.`
-      : 'Create a team or add one agent to get started.';
+      ? `${lead.name} will receive this task.`
+      : 'Start with one lead agent. It can add specialists as needed.';
     $('#provider-help').hidden = state.provider_ready;
   }
   $('#scene-empty').dataset.visible = String(webglUnavailable && !noAgents);
@@ -613,58 +612,37 @@ function openResolution(id: string): void {
     });
 }
 
-function openCreateAgent(): void {
-  const fields = `
-    ${textField('name', 'Name', 'e.g. Atlas', '', false, true)}
-    ${textField('role', 'Role', 'e.g. Builder', '', false, true)}`;
-  openDialog('Create agent', '', fields, 'Create agent', async (data) => {
-    const result = await api<Agent>('/api/agents', {
-      method: 'POST',
-      body: JSON.stringify({
-        name: String(data.get('name') ?? '').trim(),
-        role: String(data.get('role') ?? '').trim(),
-      }),
-    });
-    await loadState();
-    selectAgent(result.id);
+function createAgent(name: string, role: string): Promise<Agent> {
+  return api<Agent>('/api/agents', {
+    method: 'POST',
+    body: JSON.stringify({ name, role }),
   });
 }
 
-const defaultTeam = [
-  { name: 'Atlas', role: 'Builder' },
-  { name: 'Sage', role: 'Researcher' },
-  { name: 'Relay', role: 'Reviewer' },
-];
-
-async function createTeam(team: typeof defaultTeam): Promise<Agent> {
-  const members: Agent[] = [];
-  for (const agent of team) {
-    members.push(await api<Agent>('/api/agents', { method: 'POST', body: JSON.stringify(agent) }));
-  }
-  return members[0];
-}
-
-function openCreateTeam(): void {
+function openCreateAgent(): void {
   const fields = `
-    <p class="dialog-copy">
-      ${defaultTeam.map((agent) => `<strong>${agent.name}</strong> · ${agent.role}`).join('<br>')}
-    </p>`;
-  openDialog('Create team', '', fields, 'Create team', async () => {
-    const lead = await createTeam(defaultTeam);
+    ${textField('name', 'Name', 'e.g. Model reviewer', '', false, true)}
+    ${textField('role', 'Role', 'e.g. Reviewer', '', false, true)}`;
+  openDialog('Create agent', '', fields, 'Create agent', async (data) => {
+    const result = await createAgent(
+      String(data.get('name') ?? '').trim(), String(data.get('role') ?? '').trim(),
+    );
     await loadState();
-    selectAgent(lead.id);
+    selectAgent(result.id);
   });
 }
 
 function openTask(agent?: Agent): void {
   if (!state) return;
   const options = state.task_options;
-  const team = defaultTeam.slice(0, state.limits.max_agents);
   const unavailable = !state.provider_ready ? 'Set a provider key in .env and restart the workbench.'
     : !agent && state.agents.length ? 'All agents are busy. Wait for an agent to finish.' : '';
   const title = agent ? `Assign task · ${agent.name}` : 'New task';
-  const names = new Intl.ListFormat('en').format(team.map(a => a.name));
-  const description = unavailable || (agent ? '' : `Starting creates ${names}. Atlas receives the task.`);
+  const leadField = agent || state.agents.length ? '' : `
+    <div class="form-field">
+      <label for="lead-name">Lead agent name</label>
+      <input class="field" id="lead-name" name="lead-name" maxlength="48" value="Task lead" required>
+    </div>`;
   const routeNames: Record<string, string> = { openai: 'OpenAI', google: 'Google', openrouter: 'OpenRouter' };
   const modelOptions = options?.models.map(({ id }) => {
     const name = id === 'openrouter/auto-code' ? 'Auto Code' : id;
@@ -696,14 +674,16 @@ function openTask(agent?: Agent): void {
       </div>
     </details>` : '';
   const fields = `<div class="task-entry">${textField('text', 'Task', 'Describe the work and expected result.', '', true, true)}</div>
-    ${controls ? `<div class="task-controls">${controls}</div>` : ''}`;
-  openDialog(title, description, fields, 'Start task', async (data) => {
+    ${controls ? `<div class="task-controls">${leadField}${controls}</div>` : leadField}`;
+  openDialog(title, unavailable, fields, 'Start task', async (data) => {
     const text = String(data.get('text') ?? '').trim();
     if (unavailable) throw new Error(unavailable);
     if (!text || text.length > 24000) throw new Error('Use task text from 1 to 24000 characters.');
     if (!agent) {
       if (state?.agents.length) throw new Error('The team changed. Close the form and select an agent.');
-      agent = await createTeam(team);
+      const name = String(data.get('lead-name') ?? '').trim();
+      if (!name) throw new Error('Enter a name for the lead agent.');
+      agent = await createAgent(name, 'Coordinator');
     }
     const model = data.get('model');
     const maxCalls = data.get('max_calls');
@@ -876,8 +856,7 @@ root.addEventListener('click', (event) => {
     summaries.select('',0);
     void history.start(mission());
   }
-  else if (action === 'create-team') openCreateTeam();
-  else if (action === 'task' && agent) openTask(agent);
+  else if (action === 'task' && (agent || target.id === 'review-task')) openTask(agent);
   else if (action === 'message' && agent) openMessage(agent);
   else if (action === 'refresh-context' && agent) void loadContext(agent.id);
   else if (action === 'add-shared') openSharedEditor();

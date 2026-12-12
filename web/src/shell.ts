@@ -18,7 +18,6 @@ export const shell = `
   <div class="rail-head">Agents <span id="agent-count"></span></div>
   <div class="agent-list" id="agent-list" role="listbox" aria-label="Select agent"></div>
   <button data-action="create-agent">${icon('plus')} New agent</button>
-  <button data-action="create-team">${icon('nodes')} Create team</button>
   <button data-view="shared">${icon('grid')} Shared context</button>
 </div>
 <div id="settings-menu" class="flyout" popover>
@@ -38,7 +37,6 @@ export const shell = `
         <p id="provider-help" hidden>Set a provider key in <code>.env</code> and restart the workbench to run a task.</p>
       </div>
       <div class="scene-start-actions">
-        <button class="button" data-action="create-team">${icon('nodes')} Create team</button>
         <button class="button secondary" data-action="create-agent">${icon('plus')} New agent</button>
         <button class="button secondary" data-action="workspace">${icon('settings')} Choose workspace</button>
       </div>
