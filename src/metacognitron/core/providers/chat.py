@@ -136,10 +136,10 @@ class ChatCompletionsProvider:
         if "provider" in payload:
             raw_usage["provider"] = payload["provider"]
 
+        raw_usage["route"] = self.backend
         searches: list[dict[str, Any]] = []
         annotations = message.get("annotations") or []
         if self.backend == "openrouter":
-            raw_usage["route"] = self.backend
             citations = [
                 item["url_citation"]
                 for item in annotations

@@ -4,7 +4,10 @@ from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
 
-from metacognitron.core import ExpenseLedger, ModelReply, Usage
+import pytest
+
+from metacognitron.core import ExpenseLedger, ModelReply, RunStore, Usage
+from metacognitron.core.jsonl import LogCorruptionError
 
 
 def model_reply(
@@ -210,3 +213,165 @@ def test_search_reserve_does_not_count_cache_writes_on_the_prompt_twice(tmp_path
         assert extra == Decimal("1.29")
     # Search content can push the combined request into long-context pricing.
     assert ledger.web_search_reserve("openai", "gpt-6.3-astra", 150000, 4096) > extra
+
+
+def test_receipt_replay_is_idempotent_and_a_conflicting_request_is_unpriced(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "expenses.jsonl"
+    ledger = ExpenseLedger(path)
+    reply = replace(model_reply(), raw_usage={"route": "openai"})
+
+    first = ledger.record("run-1", "agent-1", reply, request_id="run-1:1")
+    assert ledger.record("run-1", "agent-1", reply, request_id="run-1:1") == first
+    assert first["cost_usd"] is not None
+
+    conflict = ledger.record("run-2", "agent-2", reply, request_id="run-2:1")
+    assert conflict["request_id"] == "run-2:1"
+    assert conflict["response_id"] == reply.id
+    assert conflict["cost_usd"] is None
+    assert conflict["unpriced_reason"] == "provider response ID already used by another request"
+    assert ExpenseLedger(path).record("run-2", "agent-2", reply, request_id="run-2:1") == conflict
+    assert ledger.summary()["calls"] == 2
+    assert ledger.summary()["complete_cost_usd"] is None
+    assert ledger.summary(run_id="run-1")["complete_cost_usd"] == first["cost_usd"]
+    assert ledger.summary(run_id="run-2")["unpriced_calls"] == 1
+
+    other_route = replace(reply, raw_usage={"route": "openrouter", "cost": "0.021"})
+    assert ledger.record("run-3", "agent-2", other_route, request_id="run-3:1")[
+        "cost_usd"
+    ] == "0.021"
+    assert ledger.summary(agent_id="agent-2")["calls"] == 2
+
+
+@pytest.mark.parametrize(
+    ("first_route", "next_route"),
+    [(None, "openai"), ("openai", None), (None, None), ("openai", "openai")],
+)
+@pytest.mark.parametrize("request_id", [None, "request"])
+def test_receipt_replay_across_a_route_change_keeps_other_runs_unpriced(
+    tmp_path: Path, first_route: str | None, next_route: str | None, request_id: str | None,
+) -> None:
+    path = tmp_path / "expenses.jsonl"
+    initial = replace(model_reply(), raw_usage={"route": first_route} if first_route else None)
+    replay = replace(initial, raw_usage={"route": next_route} if next_route else None)
+    first = ExpenseLedger(path).record("first", "agent", initial, request_id)
+    ledger = ExpenseLedger(path)
+
+    assert ledger.record("first", "agent", replay, request_id) == first
+    conflict = ledger.record("second", "agent", replay, request_id)
+    assert conflict["run_id"] == "second"
+    assert conflict["cost_usd"] is None
+    assert ledger.record("second", "agent", replay, request_id) == conflict
+    assert ledger.summary()["calls"] == 2
+    assert ledger.summary()["unpriced_calls"] == 1
+
+
+def test_route_less_receipt_cannot_choose_between_two_providers(tmp_path: Path) -> None:
+    ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
+    reply = model_reply()
+    for raw_usage in ({"route": "openai"}, {"route": "openrouter", "cost": "0.021"}):
+        row = ledger.record("run", "agent", replace(reply, raw_usage=raw_usage), "request")
+        assert row["cost_usd"] is not None
+
+    conflict = ledger.record("run", "agent", reply, "request")
+    assert conflict["cost_usd"] is None
+    assert ledger.record("run", "agent", reply, "request") == conflict
+    assert ledger.summary()["calls"] == 3
+    assert ledger.summary()["complete_cost_usd"] is None
+
+
+def test_cached_records_and_summaries_do_not_share_mutable_values(tmp_path: Path) -> None:
+    ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
+    reply = replace(model_reply(), raw_usage={"nested": {"input_tokens": 100}})
+    row = ledger.record("run", "agent", reply, "run:1")
+    cost = row["cost_usd"]
+
+    assert reply.raw_usage is not None
+    reply.raw_usage["nested"]["input_tokens"] = 0
+    row["raw_usage"]["nested"]["input_tokens"] = 1
+    ledger.records()[0]["raw_usage"]["nested"]["input_tokens"] = 2
+    ledger.summary()["total_usd"] = "0"
+    request = ledger.record_for_request("run", "run:1")
+    assert request is not None
+    request["raw_usage"]["nested"]["input_tokens"] = 3
+
+    assert ledger.records()[0]["raw_usage"]["nested"]["input_tokens"] == 100
+    assert ledger.summary()["total_usd"] == cost
+    assert ledger.record_for_request("other-run", "run:1") is None
+
+
+def test_external_expenses_refresh_indexes_and_corruption_requires_repair(tmp_path: Path) -> None:
+    path = tmp_path / "expenses.jsonl"
+    ledger = ExpenseLedger(path)
+    ledger.record("run-1", "agent", model_reply(), "run-1:1")
+    first = path.read_bytes()
+    ExpenseLedger(path).record("run-2", "agent", model_reply("resp-2"), "run-2:1")
+    assert ledger.summary(agent_id="agent")["calls"] == 2
+    assert ledger.record_for_request("run-2", "run-2:1") is not None
+
+    complete = path.read_bytes()
+    path.write_bytes(b"!" + complete[1:])
+    with pytest.raises(LogCorruptionError, match="Corrupt record"):
+        ledger.summary()
+    with pytest.raises(LogCorruptionError, match="Corrupt record"):
+        ledger.record("run-3", "agent", model_reply("resp-3"), "run-3:1")
+    assert path.read_bytes() == b"!" + complete[1:]
+
+    replacement = tmp_path / "replacement.jsonl"
+    replacement.write_bytes(first)
+    replacement.replace(path)
+    assert ledger.summary()["calls"] == 1
+    assert ledger.record_for_request("run-2", "run-2:1") is None
+    path.unlink()
+    assert ledger.summary()["calls"] == 0
+
+
+def test_recent_records_limit_keeps_saved_order_and_returns_copies(tmp_path: Path) -> None:
+    ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
+    for index in range(3):
+        reply = replace(model_reply(str(index)), raw_usage={"nested": {"index": index}})
+        ledger.record("run", "agent", reply)
+
+    rows = ledger.recent_records(2)
+    assert [row["response_id"] for row in rows] == ["1", "2"]
+    rows[0]["raw_usage"]["nested"]["index"] = 99
+    assert ledger.recent_records(10)[1]["raw_usage"]["nested"]["index"] == 1
+    assert ledger.recent_records(0) == []
+
+
+def test_eight_agent_reads_use_one_ledger_read(tmp_path: Path, monkeypatch) -> None:
+    from metacognitron.core import ledger as ledger_module
+
+    path = tmp_path / "expenses.jsonl"
+    ExpenseLedger(path).record("previous", "agent-0", model_reply())
+    read_calls = 0
+    read_records = ledger_module.read_records
+
+    def counted_read(target: Path):
+        nonlocal read_calls
+        read_calls += 1
+        return read_records(target)
+
+    monkeypatch.setattr(ledger_module, "read_records", counted_read)
+    ledger = ExpenseLedger(path)
+    for index in range(8):
+        agent = f"agent-{index}"
+        run = f"run-{index}"
+        store = RunStore(tmp_path / run)
+        for number in range(3):
+            request_id = f"{run}:{number}"
+            store.append("model_request", {"request_id": request_id, "model": "gpt-6-luna"})
+            reply = model_reply(response_id=request_id)
+            ledger.record(run, agent, reply, request_id)
+            ledger.record(run, agent, reply, request_id)
+        ledger.recover_requests(store, run, agent)
+        ledger.recover_requests(store, run, agent)
+
+    for _ in range(20):
+        assert ledger.summary()["calls"] == 25
+        for index in range(8):
+            assert ledger.summary(agent_id=f"agent-{index}")["calls"] == 3 + (index == 0)
+            assert ledger.summary(run_id=f"run-{index}")["calls"] == 3
+            assert ledger.summary(agent_id=f"agent-{index}", run_id=f"run-{index}")["calls"] == 3
+    assert read_calls == 1

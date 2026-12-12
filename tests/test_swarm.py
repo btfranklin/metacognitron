@@ -111,7 +111,7 @@ async def test_steering_and_pause_reach_the_next_request(tmp_path):
     swarm.control(agent["id"], "resume")
     await finish(swarm, agent["id"])
     assert "73841" in json.dumps(provider.requests[1].input)
-    assert agent["status"] == "completed"
+    assert swarm.get_agent(agent["id"])["status"] == "completed"
     await swarm.close()
 
 
@@ -233,8 +233,8 @@ async def test_imported_team_can_share_host_evidence_without_workspace_access(
     try:
         agent = swarm.create_agent("Reader", "Researcher")
         result = await swarm.run_task(agent["id"], "Find Ada's note and share the result.")
-        assert result["status"] == "completed"
-        assert result["result"] == "Task complete"
+        assert result.status == "completed"
+        assert result.output == "Task complete"
         assert calls == [(agent["id"], "recall", "lookup")]
         assert swarm.records.shared()[0]["text"] == "Found Ada."
         assert not config.workspace.exists()
@@ -261,13 +261,13 @@ async def test_workbench_evidence_matches_edit_and_next_request(tmp_path):
     try:
         agent = swarm.create_agent("Sage", "Researcher")
         result = await swarm.run_task(agent["id"], "Protected instruction: inspect the files.")
-        assert result["status"] == "completed"
+        assert result.status == "completed"
         events = swarm.state()["events"]
         edits = [e["payload"] for e in events if e["kind"] == "context.edited"]
         requests = [e["payload"] for e in events if e["kind"] == "model.request"]
         tool = next(e["payload"] for e in events if e["kind"] == "tool.completed")
         assert tool["tool"] == "list_files" and tool["artifact"]
-        assert all(p["run_id"] == result["run_id"] for p in [tool, *edits, *requests])
+        assert all(p["run_id"] == result.run_id for p in [tool, *edits, *requests])
         assert edits[-1]["before"].endswith("west edge")
         assert edits[-1]["after"].endswith("east edge")
         assert len(edits[-1]["after"]) <= 480

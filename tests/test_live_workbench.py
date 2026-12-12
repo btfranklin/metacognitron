@@ -155,7 +155,8 @@ async def test_hosted_search_retention_and_run_options_survive_restart(tmp_path)
         events = (await client.get("/api/state")).json()["events"]
         assert any(event["id"] == search["id"] for event in events)
         response = await client.post(
-            f"/api/agents/{agent_id}/message", json={"text": "Confirm it."}
+            f"/api/agents/{agent_id}/message",
+            json={"text": "Confirm it.", "expected_run_id": swarm.get_agent(agent_id)["run_id"]},
         )
         assert response.status_code == 200
         await asyncio.wait_for(swarm.jobs[agent_id], timeout=5)
@@ -328,6 +329,7 @@ async def test_astra_search_reservation_uses_requested_tier(
         )
         assert response.status_code == 200
         await asyncio.wait_for(swarm.jobs[atlas["id"]], timeout=5)
+        atlas = swarm.get_agent(atlas["id"])
         rows = swarm.ledger.records()
         assert Decimal(rows[0]["cost_usd"]) == Decimal("0.068054")
         assert "web_search_fee_usd" not in rows[0]

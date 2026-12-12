@@ -66,7 +66,7 @@ async def test_delegation_runs_a_real_child_and_preserves_authority_and_costs(tm
     swarm.start_task(parent["id"], "Create child.py with a worker. Keep exact value 81273.")
     await asyncio.wait_for(swarm.jobs[parent["id"]], 5)
     child = next(agent for agent in swarm.agents.values() if agent["parent"] == parent["id"])
-    assert parent["status"] == child["status"] == "completed"
+    assert swarm.get_agent(parent["id"])["status"] == child["status"] == "completed"
     assert (config.workspace / "child.py").read_text() == "x = 42\n"
     assert swarm.ledger.summary()["calls"] == 5
     assert all(row["request_id"] for row in swarm.ledger.records())

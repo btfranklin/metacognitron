@@ -7,6 +7,7 @@ import pytest
 
 from metacognitron.core import ExpenseLedger, RunStore
 from metacognitron.swarm.api import create_app
+from metacognitron.swarm.assignments import Agent
 from metacognitron.swarm.routing import ModelRoutes
 from metacognitron.swarm.selection import SelectionRequest, selection_reply_event
 from metacognitron.swarm.settings import Settings
@@ -59,9 +60,9 @@ async def test_delegate_selects_once_and_keeps_the_model(tmp_path, eligible, app
                     "type": "function_call",
                     "call_id": "create",
                     "name": "delegate_task",
-                    "arguments": json.dumps({
-                        "name": "Evidence analyst", "task": "Extract the answer."
-                    }),
+                    "arguments": json.dumps(
+                        {"name": "Evidence analyst", "task": "Extract the answer."}
+                    ),
                 }
             ]
         return httpx.Response(
@@ -80,12 +81,15 @@ async def test_delegate_selects_once_and_keeps_the_model(tmp_path, eligible, app
     try:
         parent = swarm.create_agent("Parent", "Builder")
         swarm.start_task(parent["id"], "Coordinate work.")
-        await asyncio.wait_for(swarm.jobs[parent["id"]], timeout=5)
+        result = await asyncio.wait_for(swarm.jobs[parent["id"]], timeout=5)
+        assert result.mission_usage.calls == len(models) + len(selections)
+        assert result.usage.calls == len(swarm.ledger.records()) - int(expected is not None)
+
         assert len(selections) == (1 if len(eligible) > 1 else 0)
         selection_rows = [row for row in swarm.ledger.records() if row["kind"] == "selection"]
         assert len(selection_rows) == len(selections)
         if selection_rows:
-            assert selection_rows[0]["run_id"] == parent["run_id"]
+            assert selection_rows[0]["run_id"] == swarm.get_agent(parent["id"])["run_id"]
             assert selection_rows[0]["cost_usd"] is not None
         peers = [agent for agent in swarm.agents.values() if agent["id"] != parent["id"]]
         if expected is None:
@@ -212,8 +216,13 @@ async def test_concurrent_delegations_recheck_capacity_and_share_the_saved_choic
         parent = swarm.create_agent("Parent", "Builder")
         # Prepare the same state as a live parent without making a completion call.
         parent.update(
-            status="thinking", task="Coordinate work.", run_id="parent", root_run_id="parent"
+            status="thinking",
+            task="Coordinate work.",
+            run_id="parent",
+            root_run_id="parent",
+            run_corrections=[],
         )
+        swarm._agents[parent["id"]] = Agent.from_snapshot(parent)
         swarm.engines[parent["id"]] = swarm._engine(parent)
         pause_signal = swarm.pause_signals[parent["id"]] = asyncio.Event()
         first = asyncio.create_task(swarm.delegate_task(parent["id"], "Worker", "Extract.", "call"))
@@ -242,9 +251,15 @@ async def test_interrupted_selection_recovery_does_not_retry(tmp_path):
     routes = ModelRoutes(settings)
     swarm = Swarm(settings, routes)
     parent = swarm.create_agent("Parent", "Builder")
-    parent.update(status="thinking", task="Coordinate work.", run_id="parent", root_run_id="parent")
+    parent.update(
+        status="thinking",
+        task="Coordinate work.",
+        run_id="parent",
+        root_run_id="parent",
+        run_corrections=[],
+    )
     engine = swarm._engine(parent)
-    swarm.records.save_agent(parent)
+    swarm.records.save_agent(Agent.from_snapshot(parent))
     engine.save_checkpoint()
     engine.store.append(
         "selection_request",
@@ -313,3 +328,82 @@ async def test_custom_catalog_controls_candidates_limits_and_search(tmp_path):
     path.write_text(json.dumps({"openai": {"gpt-6-luna": profile}}))
     with pytest.raises(ValueError, match="valid catalog profile"):
         Settings(tmp_path, tmp_path / "state", model_catalog=path)
+
+
+@pytest.mark.parametrize("cap, expected", [("0.06", False), ("0.2", True)])
+async def test_worker_first_request_uses_dispatch_reservation(tmp_path, cap, expected):
+    from decimal import Decimal
+
+    settings = Settings(
+        tmp_path,
+        tmp_path / "state",
+        model=LUNA,
+        api_key="key",
+        candidates=(SOL,),
+        agent_budget=Decimal(cap),
+    )
+    swarm = create_app(settings).state.swarm
+    models = []
+
+    def respond(request):
+        body = json.loads(request.content)
+        models.append(body["model"])
+        calls = []
+        if len(models) == 1:
+            calls.append(
+                {
+                    "type": "function_call",
+                    "call_id": "new",
+                    "name": "delegate_task",
+                    "arguments": json.dumps({"name": "Reader", "task": "Extract the answer."}),
+                }
+            )
+        return httpx.Response(
+            200,
+            json={
+                "id": str(uuid4()),
+                "model": body["model"],
+                "status": "completed",
+                "output": calls,
+                "usage": {"input_tokens": 40, "output_tokens": 12},
+            },
+        )
+
+    await swarm.provider.client.aclose()
+    swarm.provider.client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
+    try:
+        lead = swarm.create_agent("Lead", "Coordinator")["id"]
+        result = await swarm.run_task(lead, "Review the tests.")
+        assert result.status == "completed"
+        assert len(swarm.agents) == (2 if expected else 1)
+        assert ("gpt-6.2-sol" in models) is expected
+        assert result.mission_usage.calls == len(models)
+        assert all(member["status"] == "completed" for member in swarm.agents.values())
+    finally:
+        await swarm.close()
+
+
+async def test_model_context_ceiling_applies_to_lead_and_restoration(tmp_path):
+    from dataclasses import replace
+
+    settings = Settings(tmp_path, tmp_path / "state", model=LUNA, api_key="key")
+    settings.catalog[LUNA] = replace(settings.catalog[LUNA], context_tokens=4096)
+    swarm = create_app(settings).state.swarm
+    await swarm.provider.client.aclose()
+    sent = []
+
+    def reject(request):
+        sent.append(request)
+        raise AssertionError("No call should fit in this window.")
+
+    swarm.provider.client = httpx.AsyncClient(transport=httpx.MockTransport(reject))
+    try:
+        lead = swarm.create_agent("Lead", "Coordinator")["id"]
+        result = await swarm.run_task(lead, "Inspect the files")
+        assert not sent
+        assert result.status == "blocked"
+        assert swarm.state()["agents"][0]["context_limit"] == 4096
+        restored = swarm._engine(swarm.get_agent(lead), resume=True)
+        assert restored.limits.context_tokens == 4096
+    finally:
+        await swarm.close()

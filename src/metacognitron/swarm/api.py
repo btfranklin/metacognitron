@@ -42,8 +42,13 @@ class TaskBody(TextBody):
     max_cost_usd: Decimal | None = Field(default=None, gt=0)
 
 
+class MessageBody(TextBody):
+    expected_run_id: str | None
+
+
 class ControlBody(Body):
     action: str
+    expected_run_id: str | None
 
 
 class WorkspaceBody(Body):
@@ -138,7 +143,11 @@ def create_app(
             raise KeyError("Invalid event ID.")
         return await evidence(swarm, mission_id, event_id)
 
-    install_summaries(app, swarm)
+    summary_expenses = install_summaries(app, swarm)
+
+    def require_run(agent_id: str, expected_run_id: str | None) -> None:
+        if swarm.get_agent(agent_id)["run_id"] != expected_run_id:
+            raise HTTPException(409, "The agent run changed. Open this action again.")
 
     @app.post("/api/agents", status_code=201)
     async def create_agent(body: AgentBody):
@@ -157,12 +166,14 @@ def create_app(
         return swarm.get_agent(agent_id)
 
     @app.post("/api/agents/{agent_id}/message")
-    async def message(agent_id: str, body: TextBody):
+    async def message(agent_id: str, body: MessageBody):
+        require_run(agent_id, body.expected_run_id)
         swarm.send_user_message(agent_id, body.text)
         return swarm.get_agent(agent_id)
 
     @app.post("/api/agents/{agent_id}/control")
     async def control(agent_id: str, body: ControlBody):
+        require_run(agent_id, body.expected_run_id)
         swarm.control(agent_id, body.action)
         return swarm.get_agent(agent_id)
 
@@ -192,8 +203,16 @@ def create_app(
             raise HTTPException(404, "Saved output was not found.") from exc
 
     @app.get("/api/expenses")
-    async def expenses():
-        return {"summary": swarm.ledger.summary(), "records": swarm.ledger.records()}
+    async def expenses(limit: int | None = Query(default=None, ge=0, le=200)):
+        agents = swarm.ledger.summary()
+        summaries = summary_expenses(agents, limit)
+        records = swarm.ledger.records() if limit is None else swarm.ledger.recent_records(limit)
+        return {
+            "summary": agents,
+            "records": records,
+            "summary_expenses": {"summary": summaries["summary"], "records": summaries["records"]},
+            "combined_usd": summaries["combined_usd"],
+        }
 
     @app.get("/api/expenses.csv")
     async def expense_csv():

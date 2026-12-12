@@ -94,7 +94,8 @@ Open **Details** for the task, result, costs, full context, and artifacts.
 Each object in the center column represents one saved note. A stream of light
 connects the agent to the note when the server confirms a new note or an edit.
 Select an object to highlight it and read the full note. The panel shows new
-revisions as they arrive. The column dims notes from other missions. You can
+revisions as they arrive. An edit keeps the original note key. Use **Add note**
+to create an entry with a different key. The column dims notes from other missions. You can
 still select them. Select **Shared notes** to open the full project board.
 
 The **Mission journal** shows up to three recent changes. Select an entry to
@@ -139,11 +140,19 @@ Each worker receives the user corrections for its assignment, including those th
 coordinator received before it assigned the work. For a large worker result, the
 coordinator receives a preview and a reference to the complete report.
 
+If an agent starts a new assignment while you compose a message or send a control,
+the workbench reports the change. Check the new task before you send another request.
+The default time limit is 30 minutes of active work per run. Pauses, time offline,
+and idle time after completion do not use the allowance. A follow-up uses the
+remaining time, calls, and funds.
+
 Use workspace settings to select an existing project and enable shell commands.
 Stop all tasks before you change these settings. To continue a task, restore its
 original workspace and shell permission. Start a new task if the saved run has no
 workspace settings or if you want to use different settings.
 File tools stay in the selected workspace and reject credential files and symbolic links.
+Search can scan files larger than the read limit. Check the result for skipped
+files and truncated matches before you conclude that the text is absent.
 Shell commands run with the local user's permissions. They do not run in an OS sandbox.
 
 ## Model selection
@@ -177,6 +186,8 @@ and a quoted `reviewed_on` date. Set `search_routes` to the supported subset of
 `[openai, openrouter]`. Use `[]` if the model does not support hosted search.
 `METACOGNITRON_GOOGLE_SELECTOR_MODEL` sets the priced Gemini model for Google-only selection.
 
+The harness checks each candidate against the full first request and the available
+budget. The context limit in **Details** includes the model’s catalog limit.
 The harness calls a selector when two or more models qualify. It sends the assignment
 and the eligible profiles to OpenAI Decisions, OpenRouter Jev, or Gemini, in that order
 of key availability. It uses the lowest estimated first-turn cost among the models the
@@ -212,6 +223,12 @@ runs/<run-id>/artifacts/         complete saved outputs, addressed by content ha
 runs/<run-id>/checkpoints/       context, host rules, action references, and log position
 ```
 
+The first start after the update separates saved agent identities and assignments
+in SQLite. If an assignment has an ambiguous parent, the service stops and keeps
+the original records for inspection.
+
+The **Expenses** panel updates both ledgers together. The combined total stays
+unknown while a summary is pending or any charge is unknown.
 Expense totals use direct-provider token estimates and charges from OpenRouter receipts.
 The log includes cached input and cache writes. Unknown usage or prices remain unknown.
 An unknown provider outcome stops further spending until the records can be checked.

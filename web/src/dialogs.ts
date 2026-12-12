@@ -45,7 +45,7 @@ export function openDialog(
     }
   };
   dialog.showModal();
-  content.querySelector<HTMLInputElement | HTMLTextAreaElement>('input:not([type=checkbox]), textarea')?.focus();
+  content.querySelector<HTMLInputElement | HTMLTextAreaElement>('input:not([type=checkbox], [readonly]), textarea')?.focus();
 }
 
 export function textField(
@@ -55,8 +55,9 @@ export function textField(
   value = '',
   multiline = false,
   required = false,
+  { readOnly = false }: { readOnly?: boolean } = {},
 ): string {
-  const attributes = `name="${id}" id="${id}" placeholder="${escapeHtml(placeholder)}" ${required ? 'required' : ''}`;
+  const attributes = `name="${id}" id="${id}" placeholder="${escapeHtml(placeholder)}" ${readOnly ? 'readonly' : required ? 'required' : ''}`;
   const control = multiline
     ? `<textarea class="field" ${attributes}>${escapeHtml(value)}</textarea>`
     : `<input class="field" ${attributes} value="${escapeHtml(value)}" />`;

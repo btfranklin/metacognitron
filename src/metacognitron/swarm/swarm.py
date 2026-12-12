@@ -3,28 +3,29 @@
 import asyncio
 import json
 from collections.abc import Callable
-from copy import deepcopy
 from datetime import UTC, datetime
 from decimal import Decimal
 from importlib.resources import files
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from uuid import uuid4
 
-from metacognitron.core import Engine, ExpenseLedger, Limits, RunStore
+from metacognitron.core import Engine, ExpenseLedger, Limits, ModelRequest, RunStore
 from metacognitron.core.engine import RunLimitError
 from metacognitron.core.provider import ToolSet
 
+from .assignments import ACTIVE, AVAILABLE, Agent, RunResult
 from .budget import BudgetedProvider
-from .evidence import search_sources, source_match
-from .missions import context_delta, missions, participant
+from .communication import send_peer_observation, send_user_message, team_snapshot
+from .execution import execute_assignment
+from .missions import participant
+from .presentation import engine_event, source_evidence, workbench_state
 from .records import Records
 from .routing import AUTO_CODE, ModelRoutes, canonical
 from .selection import select_worker
 from .settings import Settings
 from .tools import CodingTools, TeamTools
-
-ACTIVE = {"thinking", "reading", "writing", "running", "editing_context", "sharing"}
-AVAILABLE = {"idle", "completed"}
 
 
 def now() -> str:
@@ -48,17 +49,20 @@ class Swarm:
         self.records = Records(settings.state_dir / "swarm.sqlite")
         saved_workspace = self.records.setting("workspace")
         if tools_for_agent is None and saved_workspace:
-            from pathlib import Path
-
             self.settings.workspace = Path(saved_workspace)
         saved_shell = self.records.setting("allow_shell")
         if tools_for_agent is None and saved_shell is not None:
             self.settings.allow_shell = saved_shell == "true"
         self.provider = provider
         self.ledger = ExpenseLedger(settings.state_dir / "expenses.jsonl")
-        self.agents = {agent["id"]: agent for agent in self.records.agents()}
+        self.summary_expense_revision = 0
+        try:
+            self._agents = {agent.id: agent for agent in self.records.agents()}
+        except Exception:
+            self.records.close()
+            raise
         self.engines: dict[str, Engine] = {}
-        self.jobs: dict[str, asyncio.Task[None]] = {}
+        self.jobs: dict[str, asyncio.Task[RunResult]] = {}
         self.pause_signals: dict[str, asyncio.Event] = {}
         self.queues: set[asyncio.Queue[dict[str, Any]]] = set()
         self.workspace_lock = asyncio.Lock()
@@ -71,15 +75,16 @@ class Swarm:
         except Exception:
             self.records.close()
             raise
-        for agent in self.agents.values():
+        for owner in self._agents.values():
+            agent = owner.current
             if agent["status"] in ACTIVE:
                 agent["status"] = "paused"
                 agent["activity"] = "Stopped after service restart. Inspect and resume."
-                self.records.save_agent(agent)
+                self.records.save_agent(owner)
 
     def _recover_expenses(self) -> None:
         """Reconcile every saved run before any new request can spend."""
-        self.ledger.records()
+        self.ledger.summary()
         runs = self.settings.state_dir / "runs"
         if not runs.exists():
             return
@@ -113,9 +118,9 @@ class Swarm:
                 payload = {
                     **payload,
                     "run_id": run_id,
-                    **self.source_evidence(run_id, entry["text"]),
+                    **source_evidence(self, run_id, entry["text"]),
                 }
-        agent = self.agents.get(agent_id) if agent_id else None
+        agent = self._agents[agent_id].current if agent_id in self._agents else None
         if agent and agent.get("run_id"):
             payload = {
                 "run_id": agent["run_id"],
@@ -146,77 +151,61 @@ class Swarm:
                 queue.get_nowait()
             queue.put_nowait({"type": "state", "data": state})
 
+    def publish_summary_expenses(self) -> None:
+        self.summary_expense_revision += 1
+        self.publish()
+
     def set_activity(self, agent_id: str, status: str, activity: str) -> None:
-        agent = self.get_agent(agent_id)
+        owner = self._agent(agent_id)
+        agent = owner.current
         # A pause takes effect at the next model or tool boundary.
         if agent["status"] != "paused":
             agent["status"] = status
         agent["activity"] = activity
-        self.records.save_agent(agent)
+        self.records.save_agent(owner)
         self.publish()
 
-    def get_agent(self, agent_id: str) -> dict[str, Any]:
-        if agent_id not in self.agents:
+    @property
+    def agents(self) -> dict[str, dict[str, Any]]:
+        return {key: owner.snapshot() for key, owner in self._agents.items()}
+
+    def _agent(self, agent_id: str) -> Agent:
+        if agent_id not in self._agents:
             raise KeyError("Agent was not found.")
-        return self.agents[agent_id]
+        return self._agents[agent_id]
+
+    def get_agent(self, agent_id: str) -> dict[str, Any]:
+        return self._agent(agent_id).snapshot()
 
     def _has_task(self, agent_id: str) -> bool:
-        agent = self.get_agent(agent_id)
+        agent = self._agent(agent_id).current
         job = self.jobs.get(agent_id)
         return agent["status"] in ACTIVE | {"paused"} or (job is not None and not job.done())
 
-    def _available_to(self, agent_id: str, requester: str) -> bool:
-        agent = self.get_agent(agent_id)
+    def _available_to(
+        self, agent_id: str, requester: str, members: dict[str, dict[str, Any]] | None = None
+    ) -> bool:
+        members = members if members is not None else self.agents
+        agent = members[agent_id]
         if agent_id == requester or agent["status"] not in AVAILABLE or self._has_task(agent_id):
             return False
-        ancestor = self.get_agent(requester).get("parent")
-        while ancestor:
-            if ancestor == agent_id:
+        link = members[requester]
+        while parent := link.get("parent"):
+            if members[parent]["run_id"] != link.get("parent_run_id"):
+                break
+            if parent == agent_id:
                 return False
-            ancestor = self.get_agent(ancestor).get("parent")
+            link = members[parent]
         parent = agent.get("parent")
-        return not parent or parent == requester or not self._has_task(parent)
+        return (
+            not parent
+            or parent == requester
+            or members[parent]["run_id"] != agent.get("parent_run_id")
+            or not self._has_task(parent)
+        )
 
     def team(self, agent_id: str) -> dict[str, Any]:
-        agent = self.get_agent(agent_id)
-        peers = []
-        for peer in self.agents.values():
-            peers.append(
-                {
-                    **{
-                        key: peer.get(key)
-                        for key in ("id", "name", "role", "status", "parent", "run_id")
-                    },
-                    "model": self.agent_model(peer),
-                    "available": self._available_to(peer["id"], agent_id),
-                    "task": peer["task"][:600],
-                    "task_truncated": len(peer["task"]) > 600,
-                    "result": peer["result"][:600],
-                    "result_truncated": len(peer["result"]) > 600,
-                }
-            )
-        shared = self.records.shared()
-        owners = {
-            peer["id"]
-            for peer in self.agents.values()
-            if peer.get("root_run_id") == agent.get("root_run_id")
-        }
-        shared.sort(key=lambda entry: entry["owner"] not in owners)
-        return {
-            "self": {
-                **{
-                    key: agent.get(key)
-                    for key in ("id", "name", "role", "parent", "run_id", "root_run_id")
-                },
-                "model": self.agent_model(agent),
-            },
-            "agents": peers,
-            "shared": [
-                {**entry, "text": entry["text"][:600], "truncated": len(entry["text"]) > 600}
-                for entry in shared[:8]
-            ],
-            "shared_count": len(shared),
-        }
+        return team_snapshot(self, agent_id)
 
     def assign_task(self, sender_id: str, agent_id: str, text: str) -> dict[str, Any]:
         sender = self.get_agent(sender_id)
@@ -227,6 +216,12 @@ class Swarm:
                 "This peer is not available. Read the team state before assigning work."
             )
         self.start_task(agent_id, text, parent=sender_id)
+        return self._announce_assignment(sender, agent_id, text)
+
+    def _announce_assignment(
+        self, sender: dict[str, Any], agent_id: str, text: str
+    ) -> dict[str, Any]:
+        sender_id = sender["id"]
         target = self.get_agent(agent_id)
         self.emit(
             "team.assigned",
@@ -246,45 +241,72 @@ class Swarm:
     ) -> dict[str, Any]:
         if not isinstance(task, str) or not task.strip() or len(task) > 24000:
             raise ValueError("Use task text from 1 to 24000 characters.")
-        async with self.delegation_lock:
-            sender = self.get_agent(sender_id)
-            if not sender["task"] or not self._has_task(sender_id):
-                raise ValueError("Start a user task before assigning work to a peer.")
-            engine = self.engines[sender_id]
-            engine.check_action_instructions()
-            delegation_id = f"{engine.run_id}:selection:{call_id}"
-            for peer in self.agents.values():
-                if peer.get("delegation_id") == delegation_id:
-                    return peer
-            agent = self._new_agent(name, "Worker")
-            if isinstance(self.provider, ModelRoutes):
-                try:
-                    agent["worker_model"] = await select_worker(
-                        self.provider, engine, task, delegation_id, self.team(sender_id)
-                    )
-                except RunLimitError as exc:
-                    raise ValueError(str(exc)) from exc
-            else:
-                agent["worker_model"] = self.settings.model
-        await self.pause_signals[sender_id].wait()
+        sender = self.get_agent(sender_id)
+        if not sender["task"] or not self._has_task(sender_id):
+            raise ValueError("Start a user task before assigning work to a peer.")
+        engine = self.engines[sender_id]
         engine.check_action_instructions()
+        delegation_id = f"{engine.run_id}:selection:{call_id}"
         for peer in self.agents.values():
             if peer.get("delegation_id") == delegation_id:
                 return peer
-        if self.closing or not self._has_task(sender_id):
-            raise ValueError("The parent task stopped before worker creation.")
-        if len(self.agents) >= self.settings.max_agents:
-            raise ValueError("The swarm has reached its agent limit.")
+        agent = self._new_agent(name, "Worker")
         agent["delegation_id"] = delegation_id
-        self.agents[agent["id"]] = agent
-        try:
-            return self.assign_task(sender_id, agent["id"], task)
-        except Exception:
-            if agent["id"] not in self.jobs:
-                self.agents.pop(agent["id"])
-                self.engines.pop(agent["id"], None)
-                self.pause_signals.pop(agent["id"], None)
-            raise
+        options = {
+            "model": self._default_model(),
+            "web_search": engine.web_search,
+            "max_calls": engine.limits.max_calls,
+            "max_cost_usd": str(engine.limits.max_cost_usd),
+        }
+        # Stage the real first turn, including the host's tools and user corrections.
+        # A rejected proposal must not leave a worker or a run in the project.
+        with TemporaryDirectory(dir=self.settings.state_dir) as staging:
+            worker = self._prepare_assignment(
+                agent, task, options, sender, store=RunStore(Path(staging) / "run")
+            )
+
+            def first_request(model: str) -> ModelRequest:
+                options["model"] = model
+                worker.model = model
+                worker.limits = self._limits(options)
+                agent["context_limit"] = worker.limits.context_tokens
+                return worker._request()
+
+            try:
+                async with self.delegation_lock:
+                    engine.check_action_instructions()
+                    model = self._default_model()
+                    if isinstance(self.provider, ModelRoutes):
+                        model = await select_worker(
+                            self.provider, engine, task, delegation_id, first_request
+                        )
+                await engine.wait_while_paused(self.pause_signals[sender_id])
+                engine.check_action_instructions()
+                for peer in self.agents.values():
+                    if peer.get("delegation_id") == delegation_id:
+                        return peer
+                if (
+                    self.closing
+                    or self.engines.get(sender_id) is not engine
+                    or not self._has_task(sender_id)
+                ):
+                    raise ValueError("The parent task stopped before worker creation.")
+                if len(self._agents) >= self.settings.max_agents:
+                    raise ValueError("The swarm has reached its agent limit.")
+                agent["worker_model"] = model
+                request = first_request(model)
+                assert isinstance(worker.provider, BudgetedProvider)
+                amount, search = worker.provider.reservation(request)
+                available = min(worker.limits.max_cost_usd, worker.provider.swarm_budget())
+                if amount > available:
+                    raise RunLimitError.reservation(amount, available, search, scope="worker")
+            except RunLimitError as exc:
+                raise ValueError(str(exc)) from exc
+            destination = self.settings.state_dir / "runs" / worker.run_id
+            worker.store.root.rename(destination)
+            worker.store = RunStore(destination)
+            self._start_assignment(agent, worker)
+            return self._announce_assignment(sender, agent["id"], task)
 
     def _pending_children(self, agent_id: str) -> list[dict[str, Any]]:
         agent = self.get_agent(agent_id)
@@ -292,7 +314,7 @@ class Swarm:
             peer
             for peer in self.agents.values()
             if peer.get("parent") == agent_id
-            and peer.get("root_run_id") == agent.get("root_run_id")
+            and peer.get("parent_run_id") == agent.get("run_id")
             and peer["status"] in ACTIVE | {"paused"}
         ]
 
@@ -308,7 +330,7 @@ class Swarm:
         return None
 
     def _new_agent(self, name: str, role: str) -> dict[str, Any]:
-        if len(self.agents) >= self.settings.max_agents:
+        if len(self._agents) >= self.settings.max_agents:
             raise ValueError("The swarm has reached its agent limit.")
         if not isinstance(name, str) or not name.strip() or len(name) > 48 or len(role) > 80:
             raise ValueError("Use a name up to 48 characters and a role up to 80 characters.")
@@ -336,14 +358,21 @@ class Swarm:
 
     def create_agent(self, name: str, role: str) -> dict[str, Any]:
         agent = self._new_agent(name, role)
-        self.agents[agent["id"]] = agent
-        self.records.save_agent(agent)
+        self._agents[agent["id"]] = Agent.from_snapshot(agent)
+        self.records.save_agent(self._agents[agent["id"]])
         self.emit("agent.created", agent["id"], f"{agent['name']} joined")
-        return agent
+        return self.get_agent(agent["id"])
 
     def _limits(self, options: dict[str, Any]) -> Limits:
+        model = canonical(options.get("model") or self._default_model())
+        pool = self.settings.candidates if model == AUTO_CODE else (model,)
+        caps = [
+            self.settings.catalog[key].context_tokens
+            for key in pool
+            if key in self.settings.catalog
+        ]
         return Limits(
-            context_tokens=self.settings.context_tokens,
+            context_tokens=min([self.settings.context_tokens, *caps]),
             output_tokens=self.settings.output_tokens,
             max_calls=min(
                 self.settings.max_calls, options.get("max_calls", self.settings.max_calls)
@@ -426,13 +455,15 @@ class Swarm:
                 "Restore the original settings or start a new task."
             )
 
-    def _engine(self, agent: dict[str, Any], resume: bool = False) -> Engine:
+    def _engine(
+        self, agent: dict[str, Any], resume: bool = False, *, store: RunStore | None = None
+    ) -> Engine:
         if resume:
             self._check_workspace(agent)
         else:
             agent["run_workspace"] = self._workspace_scope()
         run_id = agent["run_id"]
-        store = RunStore(self.settings.state_dir / "runs" / run_id)
+        store = store or RunStore(self.settings.state_dir / "runs" / run_id)
         budgeted = BudgetedProvider(self, self.provider, agent["id"], run_id)
         tools = (
             TeamTools(self, agent["id"], self.tools_for_agent(agent["id"]))
@@ -451,9 +482,14 @@ class Swarm:
             "tools": tools,
             "limits": self._limits(options),
             "model": self.agent_model(agent),
-            "on_event": lambda kind, payload: self._engine_event(agent["id"], kind, payload),
+            "on_event": lambda kind, payload: engine_event(
+                self, agent["id"], run_id, kind, payload
+            ),
             "request_observations": lambda: json.dumps(
-                self.team(agent["id"]), ensure_ascii=False
+                team_snapshot(
+                    self, agent["id"], agent if agent["id"] not in self._agents else None
+                ),
+                ensure_ascii=False,
             ),
             "completion_guard": lambda: self._completion_guard(agent["id"]),
         }
@@ -462,7 +498,10 @@ class Swarm:
             if resume
             else Engine(**kwargs, web_search=options.get("web_search", False))
         )
-        if not resume:
+        agent["context_limit"] = engine.limits.context_tokens
+        if resume:
+            self._agent(agent["id"]).current["context_limit"] = engine.limits.context_tokens
+        else:
             prompts = files("metacognitron.swarm").joinpath("prompts")
             identity = f"Agent name: {agent['name']}. Role: {agent['role']}."
             if self.tools_for_agent is None:
@@ -529,10 +568,22 @@ class Swarm:
                 max_cost_usd if max_cost_usd is not None else self.settings.agent_budget
             ),
         }
-        previous = agent
-        agent = {**previous, "messages": list(previous["messages"])}
-        if previous["run_id"] is not None:
-            agent.pop("pending_user_messages", None)
+        engine = self._prepare_assignment(agent, text, options, coordinator)
+        self._start_assignment(agent, engine)
+
+    def _prepare_assignment(
+        self,
+        agent: dict[str, Any],
+        text: str,
+        options: dict[str, Any],
+        coordinator: dict[str, Any] | None,
+        *,
+        store: RunStore | None = None,
+    ) -> Engine:
+        parent = coordinator["id"] if coordinator else None
+        pending = agent.pop("pending_user_messages", [])
+        if agent["run_id"]:
+            pending = []
         run_id = str(uuid4())
         agent.update(
             task=text.strip(),
@@ -542,21 +593,25 @@ class Swarm:
             calls=0,
             run_id=run_id,
             parent=parent,
+            parent_run_id=coordinator["run_id"] if coordinator else None,
+            observations=[item for item in agent["observations"] if not item.get("target_run_id")],
+            context_tokens=0,
             root_run_id=coordinator["root_run_id"] if coordinator else run_id,
             run_options=options,
             model=None,
             activity="Starting task",
             run_corrections=[
                 *(coordinator["run_corrections"] if coordinator else []),
-                *agent.pop("pending_user_messages", []),
+                *pending,
             ],
             root_task=(coordinator.get("root_task") or coordinator["task"])
-            if coordinator else None,
+            if coordinator
+            else None,
         )
         agent["messages"].append(
             {"role": "assistant" if parent else "user", "text": text, "time": now()}
         )
-        engine = self._engine(agent)
+        engine = self._engine(agent, store=store)
         if coordinator:
             engine.add_instructions(
                 files("metacognitron.swarm").joinpath("prompts/delegated-agent.md").read_text()
@@ -569,17 +624,23 @@ class Swarm:
             )
         for correction in agent["run_corrections"]:
             engine.steer(correction)
+        return engine
+
+    def _start_assignment(self, agent: dict[str, Any], engine: Engine) -> None:
+        agent_id = agent["id"]
         engine.save_checkpoint()
-        self.records.save_agent(agent)
-        previous.pop("pending_user_messages", None)
-        previous.update(agent)
+        owner = Agent.from_snapshot(agent)
+        self.records.save_agent(owner)
+        self._agents[agent_id] = owner
         self.engines[agent_id] = engine
         signal = asyncio.Event()
         signal.set()
         self.pause_signals[agent_id] = signal
         self._launch(agent_id)
         self.emit(
-            "agent.task", agent_id, f"{agent['name']} started a task",
+            "agent.task",
+            agent_id,
+            f"{agent['name']} started a task",
             participant(agent, self.agent_model(agent)),
         )
 
@@ -592,8 +653,8 @@ class Swarm:
         web_search: bool = False,
         max_calls: int | None = None,
         max_cost_usd: Decimal | None = None,
-    ) -> dict[str, Any]:
-        """Start a task and return its agent record when the job stops."""
+    ) -> RunResult:
+        """Return the outcome of this assignment, even if the agent accepts another one."""
         self.start_task(
             agent_id,
             text,
@@ -602,20 +663,22 @@ class Swarm:
             max_calls=max_calls,
             max_cost_usd=max_cost_usd,
         )
-        await asyncio.shield(self.jobs[agent_id])
-        return deepcopy(self._agent_summary(self.get_agent(agent_id)))
+        return await asyncio.shield(self.jobs[agent_id])
 
     def _launch(self, agent_id: str) -> None:
-        job = asyncio.create_task(self._run(agent_id))
+        job = asyncio.create_task(
+            execute_assignment(self, self._agent(agent_id), self.engines[agent_id])
+        )
         self.jobs[agent_id] = job
         job.add_done_callback(lambda finished: self._after_task(agent_id, finished))
 
-    def _after_task(self, agent_id: str, job: asyncio.Task[None]) -> None:
+    def _after_task(self, agent_id: str, job: asyncio.Task[RunResult]) -> None:
         if not self.closing and self.jobs.get(agent_id) is job:
             self._wake(agent_id)
 
     def _wake(self, agent_id: str) -> None:
-        agent = self.get_agent(agent_id)
+        owner = self._agent(agent_id)
+        agent = owner.current
         if self.closing or agent["status"] != "completed" or self._has_task(agent_id):
             return
         same_task = any(
@@ -627,10 +690,12 @@ class Swarm:
             return
         try:
             self._check_workspace(agent)
-            engine = self.engines.get(agent_id) or self._engine(agent, resume=True)
+            engine = self.engines.get(agent_id) or self._engine(
+                self.get_agent(agent_id), resume=True
+            )
         except ValueError as exc:
             agent.update(status="blocked", error=str(exc), activity="Continuation needs inspection")
-            self.records.save_agent(agent)
+            self.records.save_agent(self._agent(agent_id))
             self.emit("agent.blocked", agent_id, agent["activity"])
             return
         if engine.stop_reason:
@@ -644,9 +709,9 @@ class Swarm:
         agent.update(status="thinking", result="", activity="Continuing assigned task")
         self.pause_signals[agent_id] = asyncio.Event()
         self.pause_signals[agent_id].set()
-        self.records.save_agent(agent)
+        self.records.save_agent(owner)
         self._launch(agent_id)
-        self.emit("agent.woken", agent_id, f"{agent['name']} continued its task")
+        self.emit("agent.woken", agent_id, f"{owner.name} continued its task")
 
     @staticmethod
     def _validate_message(text: str) -> None:
@@ -654,54 +719,15 @@ class Swarm:
             raise ValueError("Use message text from 1 to 24000 characters.")
 
     def send_user_message(self, agent_id: str, text: str) -> None:
-        self._validate_message(text)
-        agent = self.get_agent(agent_id)
-        if agent["status"] in ACTIVE | {"paused", "completed"}:
-            self._check_workspace(agent)
-            agent["run_corrections"].append(text)
-        agent["messages"].append({"role": "user", "text": text, "time": now()})
-        engine = self.engines.get(agent_id)
-        if engine is not None and not engine.done:
-            engine.steer(text)
-        else:
-            agent.setdefault("pending_user_messages", []).append(text)
-        self.records.save_agent(agent)
-        self.emit("agent.message", agent_id, "User message received", {"text": text})
-        self._wake(agent_id)
-        for child in self.agents.values():
-            if (
-                child.get("parent") == agent_id
-                and child.get("root_run_id") == agent.get("root_run_id")
-                and child["status"] in ACTIVE | {"paused", "completed"}
-            ):
-                self.send_user_message(child["id"], text)
+        send_user_message(self, agent_id, text)
 
     def send_peer_observation(
         self, agent_id: str, text: str, *, sender: str, result_excerpt: str | None = None
     ) -> None:
-        self._validate_message(text)
-        agent = self.get_agent(agent_id)
-        source = self.get_agent(sender)
-        if sender == agent_id:
-            raise ValueError("Send a message to another agent.")
-        observation = {"sender": sender, "text": text, "root_run_id": source.get("root_run_id")}
-        agent["observations"].append(observation)
-        self.records.save_agent(agent)
-        self.emit(
-            "agent.observation",
-            agent_id,
-            f"Message from {source['name']}",
-            {
-                **observation,
-                "run_id": agent.get("run_id"),
-                "sender_run_id": source.get("run_id"),
-                **({"result_excerpt": result_excerpt} if result_excerpt is not None else {}),
-            },
-        )
-        self._wake(agent_id)
+        send_peer_observation(self, agent_id, text, sender=sender, result_excerpt=result_excerpt)
 
     def control(self, agent_id: str, action: str) -> None:
-        agent = self.get_agent(agent_id)
+        agent = self._agent(agent_id).current
         job = self.jobs.get(agent_id)
         if action == "pause":
             if job is None or job.done():
@@ -713,7 +739,7 @@ class Swarm:
             if agent["status"] != "paused":
                 raise ValueError("This agent has no paused task.")
             if job is None or job.done():
-                engine = self._engine(agent, resume=True)
+                engine = self._engine(self.get_agent(agent_id), resume=True)
                 if engine.stop_reason or engine.done:
                     raise ValueError(engine.stop_reason or "This saved task has already finished.")
                 self.engines[agent_id] = engine
@@ -731,326 +757,11 @@ class Swarm:
                 self.control(child["id"], "cancel")
         else:
             raise ValueError("Use pause, resume, or cancel.")
-        self.records.save_agent(agent)
+        self.records.save_agent(self._agent(agent_id))
         self.emit(f"agent.{action}", agent_id, agent["activity"], {"status": agent["status"]})
 
-    async def _run(self, agent_id: str) -> None:
-        agent = self.get_agent(agent_id)
-        engine = self.engines[agent_id]
-        try:
-            await engine.checkpoint()
-            while not engine.done:
-                await self.pause_signals[agent_id].wait()
-                if agent["status"] == "cancelled":
-                    break
-                for text in agent.pop("pending_user_messages", []):
-                    engine.steer(text)
-                for observation in agent["observations"]:
-                    engine.context.working += "\n\n" + files("metacognitron.swarm").joinpath(
-                        "prompts/peer-observation.md"
-                    ).read_text().format(observation=json.dumps(observation, ensure_ascii=False))
-                    engine.context.revision += 1
-                agent["observations"] = []
-                self.set_activity(agent_id, "thinking", "Requesting model action")
-                reply = await engine.step()
-                agent["calls"] = engine.calls_used
-                agent["context_tokens"] = (
-                    engine.request_token_estimate() - engine.limits.output_tokens
-                )
-                await engine.checkpoint()
-                self.records.save_agent(agent)
-                self.publish()
-                if reply is not None and not reply.calls and not engine.done:
-                    self.set_activity(agent_id, "sharing", "Waiting for assigned agents")
-                    jobs = [
-                        self.jobs[peer["id"]]
-                        for peer in self._pending_children(agent_id)
-                        if peer["id"] in self.jobs and not self.jobs[peer["id"]].done()
-                    ]
-                    if jobs:
-                        await asyncio.wait(jobs, timeout=20)
-                    elif self._pending_children(agent_id):
-                        await asyncio.sleep(20)
-            if agent["status"] != "cancelled":
-                if engine.stop_reason:
-                    agent["status"] = "blocked"
-                    agent["error"] = engine.stop_reason
-                    agent["activity"] = "Task needs inspection"
-                else:
-                    agent["status"] = "completed"
-                    agent["result"] = engine.result or ""
-                    agent["activity"] = "Task complete"
-                    agent["messages"].append(
-                        {"role": "assistant", "text": agent["result"], "time": now()}
-                    )
-        except asyncio.CancelledError:
-            agent["status"] = "paused" if self.closing else "cancelled"
-            agent["activity"] = "Service stopped" if self.closing else "Task cancelled"
-            await engine.checkpoint()
-        except Exception as exc:
-            agent["status"] = "blocked" if isinstance(exc, RunLimitError) else "error"
-            agent["error"] = str(exc)
-            agent["activity"] = "Task stopped"
-            await engine.checkpoint()
-        finally:
-            agent["calls"] = engine.calls_used
-            self.records.save_agent(agent)
-            self.emit(
-                "agent.finished",
-                agent_id,
-                agent["activity"],
-                {
-                    "status": agent["status"],
-                    "request_id": f"{engine.run_id}:{engine.calls_used}",
-                    "result": agent["result"][:480],
-                    "error": (agent["error"] or "")[:480],
-                },
-            )
-            parent = agent.get("parent")
-            if parent and not self.closing:
-                self._report_to_parent(parent, agent, engine.store)
-
-    def _report_to_parent(self, parent: str, agent: dict[str, Any], store: RunStore) -> None:
-        report = {
-            "agent_id": agent["id"],
-            "run_id": agent["run_id"],
-            "status": agent["status"],
-            "task": agent["task"],
-            "result": agent["result"],
-            "error": agent["error"],
-        }
-        text = json.dumps(report, ensure_ascii=False)
-        excerpt = (agent["result"] or agent["error"] or agent["activity"])[:320]
-        if len(text.encode()) > 4000:
-            # Keep the notification small. The parent can import the complete report.
-            text = json.dumps(
-                {
-                    "agent_id": agent["id"],
-                    "run_id": agent["run_id"],
-                    "status": agent["status"],
-                    "excerpt": excerpt,
-                    "report_artifact": store.save_artifact(text),
-                },
-                ensure_ascii=False,
-            )
-        self.send_peer_observation(parent, text, sender=agent["id"], result_excerpt=excerpt)
-
-    def source_evidence(self, run_id: str, text: str) -> dict[str, Any]:
-        for event in self.records.run_events(run_id, ("web.search", "tool.completed")):
-            if match := source_match(event, text):
-                return {"source_event_id": event["id"], "source_match": match}
-        return {}
-
-    def _search_events(self, agent_id: str, payload: dict[str, Any]) -> None:
-        engine = self.engines[agent_id]
-        if not engine.web_search:
-            return
-        for item in payload.get("web_search", []):
-            action = item.get("action")
-            if action not in {"search", "open_page", "find_in_page", "citations", "unknown"}:
-                continue
-            sources = search_sources(item.get("sources"))
-            citations = search_sources(item.get("citations"))
-            if action == "citations" and not citations:
-                continue
-            queries = item.get("queries") or [item.get("query")]
-            query_previews = (
-                [query[:300] for query in queries[:5] if isinstance(query, str)]
-                if isinstance(queries, list) else []
-            )
-            self.emit(
-                "web.search",
-                agent_id,
-                {
-                    "search": "Searched the web",
-                    "open_page": "Opened a web page",
-                    "find_in_page": "Searched within a web page",
-                    "citations": "Received web citations",
-                    "unknown": "Received a provider web action",
-                }[action],
-                {
-                    "run_id": engine.run_id,
-                    "request_id": payload["request_id"],
-                    "action": action,
-                    "status": item.get("status"),
-                    "sources": sources,
-                    "citations": citations,
-                    "queries": query_previews,
-                },
-            )
-
-    def _engine_event(self, agent_id: str, kind: str, payload: dict[str, Any]) -> None:
-        if kind == "model_request":
-            self.set_activity(agent_id, "thinking", "Model is working")
-            engine = self.engines[agent_id]
-            excerpt = engine.context.working[:480]
-            evidence = {}
-            for edit in self.records.run_events(engine.run_id, ("context.edited",), limit=1):
-                if edit["payload"].get("change") in {"removed", "unchanged"}:
-                    continue
-                retained = edit["payload"]["after"]
-                if retained and retained in engine.context.working and any(
-                    isinstance(item.get("content"), str) and retained in item["content"]
-                    for item in payload["input"]
-                ):
-                    excerpt = retained
-                    evidence = {"source_event_id": edit["id"], "source_match": "exact_excerpt"}
-            self.emit(
-                "model.request",
-                agent_id,
-                "Model request sent",
-                {
-                    "model": payload["model"],
-                    "route": payload["route"],
-                    "run_id": engine.run_id,
-                    "request_id": payload["request_id"],
-                    "revision": engine.context.revision,
-                    "excerpt": excerpt,
-                    **evidence,
-                },
-            )
-        elif kind == "tool_action_started":
-            tool = payload["name"]
-            status = (
-                "reading"
-                if tool in {"read_file", "search_files", "list_files"}
-                else "sharing"
-                if "context" in tool or "agent" in tool or tool == "delegate_task"
-                else "running"
-                if tool == "run_command"
-                else "writing"
-            )
-            self.set_activity(agent_id, status, f"Using {tool}")
-            evidence = {
-                "run_id": self.engines[agent_id].run_id,
-                "call_id": payload["call_id"],
-                "tool": tool,
-            }
-            path = payload["arguments"].get("path")
-            if isinstance(path, str):
-                evidence["path"] = path[:300]
-            self.emit("tool.started", agent_id, f"Using {tool}", evidence)
-        elif kind == "model_reply":
-            model = payload["model"]
-            self.get_agent(agent_id)["model"] = model
-            self.records.save_agent(self.get_agent(agent_id))
-            self.emit(
-                "model.reply", agent_id, f"Response from {model}",
-                {
-                    "model": model,
-                    "run_id": self.engines[agent_id].run_id,
-                    "request_id": payload["request_id"],
-                },
-            )
-            self._search_events(agent_id, payload)
-        elif kind == "context_edit_accepted":
-            run_id = self.engines[agent_id].run_id
-            self.set_activity(agent_id, "editing_context", "Updated working context")
-            delta = context_delta(payload["previous_working"], payload["working"])
-            evidence = self.source_evidence(run_id, delta["added"]) if delta["added"] else {}
-            self.emit(
-                "context.edited",
-                agent_id,
-                "Working context updated",
-                {
-                    "run_id": run_id,
-                    "estimated_tokens": payload["estimated_tokens"],
-                    "revision": payload["revision"],
-                    "before": payload["before"],
-                    "after": payload["after"],
-                    **delta,
-                    **evidence,
-                },
-            )
-        elif kind == "context_edit_rejected":
-            self.emit("context.rejected", agent_id, payload["reason"])
-        elif kind == "completion_deferred":
-            self.emit("team.waiting", agent_id, payload["reason"])
-        elif kind == "tool_action_completed":
-            run_id = self.engines[agent_id].run_id
-            call_id = payload["call_id"]
-            path = next(
-                (
-                    event["payload"]["path"]
-                    for event in self.records.run_events(run_id, ("tool.started",), limit=1)
-                    if event["payload"]["call_id"] == call_id and "path" in event["payload"]
-                ),
-                None,
-            )
-            self.emit(
-                "tool.completed",
-                agent_id,
-                f"Finished {payload['name']}",
-                {
-                    "run_id": run_id,
-                    "call_id": call_id,
-                    "tool": payload["name"],
-                    "path": path,
-                    "artifact": payload["artifact"],
-                    "result": payload["result"][:2000],
-                },
-            )
-        elif kind == "tool_action_unknown":
-            self.emit("tool.unknown", agent_id, payload["error"])
-
-    def _agent_summary(self, agent: dict[str, Any]) -> dict[str, Any]:
-        expenses = self.ledger.summary(agent_id=agent["id"])
-        return {
-            **agent,
-            "last_reply_model": agent.get("model"),
-            "model": self.agent_model(agent),
-            "cost_usd": expenses["total_usd"],
-            "unpriced_calls": expenses["unpriced_calls"],
-        }
-
-    def _recent_events(self) -> list[dict[str, Any]]:
-        timeline = {event["id"]: event for event in self.records.events()}
-        evidence = ("tool.completed", "context.edited", "model.request", "web.search")
-        recent = {
-            (event["payload"].get("run_id"), event["kind"]) for event in timeline.values()
-        }
-        milestones = (
-            "agent.task", "agent.finished", "agent.observation", "agent.blocked",
-            "team.assigned", "team.waiting", "shared.write", "context.edited", "web.search",
-            "agent.message", "agent.pause", "agent.cancel", "agent.resume", "agent.woken",
-            "tool.unknown", "workspace.write",
-        )
-        for agent in self.agents.values():
-            if run_id := agent["run_id"]:
-                # Traffic in a different mission must not empty this run's journal on reload.
-                if len(timeline) >= 100 and sum(
-                    (run_id, kind) in recent for kind in milestones
-                ) < 3:
-                    for event in self.records.run_events(run_id, milestones, limit=3):
-                        timeline[event["id"]] = event
-                for kind in evidence:
-                    if (run_id, kind) not in recent:
-                        timeline.update(
-                            (event["id"], event)
-                            for event in self.records.run_events(run_id, (kind,), limit=1)
-                        )
-        return [timeline[event_id] for event_id in sorted(timeline)]
-
     def state(self) -> dict[str, Any]:
-        return {
-            "workspace": str(self.settings.workspace),
-            "model": self.settings.model,
-            "routing_policy": (
-                self.provider.policy if isinstance(self.provider, ModelRoutes) else "fixed"
-            ),
-            "provider_ready": self.provider is not None,
-            "task_options": self._task_options(),
-            "allow_shell": self.tools_for_agent is None and self.settings.allow_shell,
-            "agents": [self._agent_summary(agent) for agent in self.agents.values()],
-            "missions": missions(self, current_only=True),
-            "shared": self.records.shared(),
-            "expenses": self.ledger.summary(),
-            "events": self._recent_events(),
-            "limits": {
-                "max_agents": self.settings.max_agents,
-                "swarm_budget_usd": str(self.settings.swarm_budget),
-            },
-        }
+        return workbench_state(self)
 
     def context(self, agent_id: str) -> dict[str, Any]:
         agent = self.get_agent(agent_id)
@@ -1076,9 +787,7 @@ class Swarm:
         }
 
     def workspace(self, path: str, allow_shell: bool) -> None:
-        from pathlib import Path
-
-        if any(self._has_task(agent_id) for agent_id in self.agents):
+        if any(self._has_task(agent_id) for agent_id in self._agents):
             raise ValueError("Stop all tasks before changing the workspace or shell permission.")
         target = Path(path).expanduser().resolve()
         if not target.is_dir() or target == Path("/") or target == Path.home():

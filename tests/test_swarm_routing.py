@@ -79,7 +79,12 @@ async def test_auto_code_reports_the_last_reply_model_for_this_run_only(tmp_path
         for task in ("First task", "New assignment"):
             swarm.start_task(agent["id"], task)
             assert swarm.state()["agents"][0]["last_reply_model"] is None
-            await swarm.jobs[agent["id"]]
+            result = await swarm.jobs[agent["id"]]
+            if task == "New assignment":
+                assert result.usage.cost_usd is None and result.usage.unpriced_calls == 1
+                assert result.mission_usage.cost_usd is None
+            else:
+                assert result.usage.cost_usd == Decimal("0.00013")
             summary = swarm.state()["agents"][0]
             assert summary["model"] == "openrouter/auto-code"
             assert summary["last_reply_model"] == model
@@ -112,7 +117,7 @@ async def test_service_dispatches_only_the_configured_model(tmp_path):
         agent = swarm.create_agent("Builder", "Builder")
         swarm.start_task(agent["id"], "Reply when ready.")
         await swarm.jobs[agent["id"]]
-        assert agent["status"] == "completed"
+        assert swarm.get_agent(agent["id"])["status"] == "completed"
         assert len(requests) == 1
         assert requests[0].url.host == "openrouter.ai"
         assert json.loads(requests[0].content)["model"] == settings.model

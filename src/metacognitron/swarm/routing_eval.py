@@ -227,6 +227,8 @@ async def _trial(
         elapsed = round(time.perf_counter() - started, 3)
         if swarm is not None:
             await swarm.close()
+            if agent:
+                agent = swarm.get_agent(agent["id"])
     ledger = ExpenseLedger(settings.state_dir / "expenses.jsonl")
     run_id = agent.get("run_id")
     events = []

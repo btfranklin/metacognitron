@@ -67,6 +67,14 @@ The engine adds `read_context`, `edit_context`, and `read_artifact` tools.
 `save_artifact(text) -> str`, `read_artifact(reference, offset=0, limit=12000) -> str`,
 `append(kind, payload)`, and checkpoint methods.
 `ExpenseLedger(path)` records priced model usage, supports a run/agent summary and exports.
+The engine measures active turns with a monotonic clock. It applies the remaining
+time to provider calls, tool execution, and final validation. It saves elapsed
+time in checkpoints. Explicit pause waits, time offline, and idle time between
+turns do not use the allowance. An in-flight action still uses time until it stops.
+Custom providers and tools must allow asynchronous cancellation. A blocking
+synchronous operation can delay cancellation. The engine checks the deadline
+again before the next action and before it accepts a final reply.
+
 The frontend API contract is stored in `docs/web-api.md`.
 
 ## Runtime state
@@ -89,13 +97,22 @@ counts, elapsed time, run limits, action-result references, and the log position
 the artifact store. Resume checks run and agent identity and recovers later user corrections.
 A repeated call ID must have the same tool name and arguments to retrieve the saved result.
 The engine stops if the ID has a different meaning. It never repeats an action with an unknown outcome.
+If the engine cannot save a result after dispatch, it stops. Inspect the action
+before you decide how to continue. A retry cannot submit an incomplete tool exchange.
+An unfinished run that used a completion guard or validator requires the caller
+to supply that callback again.
+
 The store updates the event count and action index after each append. It reads the log again
 if another writer changes the file. Each run needs one writer.
 Newer action or response state beyond a checkpoint stops resume so it cannot restore stale state.
 At startup, the swarm reconciles requests from every saved run with the expense ledger.
 A request with no saved outcome adds an unknown cost record and prevents new spending.
-Complete replies restore known usage without duplicate charges. A corrupt or incomplete
-JSONL record stops reads and writes. The original bytes remain available for inspection.
+Complete replies restore known usage without duplicate charges. The ledger indexes requests by run and request ID.
+A receipt for the same request does not add a charge. If another request uses
+the same receipt from the same provider, the ledger records an unknown cost.
+It keeps totals by run, agent, and team in memory. It updates them after each
+durable append and rebuilds them if another writer changes the file.
+A corrupt or incomplete JSONL record stops reads and writes. The original bytes remain available for inspection.
 
 The direct OpenAI provider sends `store=false`, disables automatic truncation, and preserves the current
 opaque reasoning data. It does not use a stored server conversation. Token counts use a verified
@@ -103,6 +120,22 @@ local tokenizer cache, or UTF-8 bytes when that cache is absent. Framing and out
 are included. Counts remain estimates; actual API usage is stored separately.
 
 ## Swarm and interface
+
+Each agent has a persistent identity and a reference to its current assignment.
+SQLite stores each assignment by run ID. The parent run ID identifies the direct
+coordinator. The root run ID identifies the mission. Reports and controls use these
+IDs so a later assignment cannot receive an earlier assignment’s automatic report.
+The service separates existing combined records in one transaction. It stops for
+inspection if it cannot identify the parent assignment. Earlier events, checkpoints,
+artifacts, shared notes, and expenses stay in place.
+
+`Swarm.run_task` returns a frozen `RunResult` with `agent_id`, `run_id`,
+`root_run_id`, `model`, `status`, `output`, `error`, `usage`, and `mission_usage`.
+Both usage summaries are snapshots at the end of that job. Each request belongs
+to one run. The mission total includes all distinct runs under the same root,
+including earlier assignments of a reused worker. Selector calls count against
+the parent run. Workbench summaries stay separate. Read `Swarm.state()` or
+`Swarm.get_agent(id)` again after a change. Their return values are independent copies.
 
 Agents run separate asynchronous engines. A shared SQLite board checks ownership and revision.
 Workspace writes and commands share one lock. Exact writes check prior contents. Patches
@@ -203,7 +236,14 @@ evaluation on the selected model and workload; see `docs/evaluation.md`.
 
 ## Delegated model selection
 
-The swarm selects a model before it creates a delegated worker. The provider adapters
+The swarm prepares the worker’s first request with its actual tools, task, team,
+and corrections before it saves the worker. Each candidate must fit the smaller
+of the service and catalog context limits. Auto Code uses the smallest limit in
+its pool. The same limits apply on later turns and on resume.
+The first request must fit both budgets under the same reservation calculation
+used at dispatch. This includes a hosted search allowance only for a request
+that enables the hosted tool. Estimated cost ranks eligible models.
+The service checks funds again under the budget lock before each provider call. The provider adapters
 normalize typed suitability answers to a list of model IDs. Luna and Jev probabilities
 must exceed 0.5 to qualify. The catalog and selector are in the swarm package.
 

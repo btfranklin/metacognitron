@@ -5,6 +5,8 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from .assignments import Agent
+
 
 class Records:
     def __init__(self, path: Path):
@@ -14,6 +16,10 @@ class Records:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(
             "CREATE TABLE IF NOT EXISTS agents (id TEXT PRIMARY KEY, data TEXT NOT NULL);"
+            "CREATE TABLE IF NOT EXISTS assignments ("
+            "run_id TEXT PRIMARY KEY, agent_id TEXT NOT NULL, root_run_id TEXT NOT NULL, "
+            "data TEXT NOT NULL);"
+            "CREATE INDEX IF NOT EXISTS runs_by_mission ON assignments(root_run_id);"
             "CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, data TEXT NOT NULL);"
             "CREATE TABLE IF NOT EXISTS shared "
             "(key TEXT PRIMARY KEY, text TEXT NOT NULL, owner TEXT NOT NULL, "
@@ -36,15 +42,98 @@ class Records:
             with self.db:
                 self.db.execute("ALTER TABLE shared ADD COLUMN run_id TEXT")
 
-    def save_agent(self, agent: dict[str, Any]) -> None:
-        with self.db:
-            self.db.execute(
-                "INSERT INTO agents VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
-                (agent["id"], json.dumps(agent)),
-            )
+        try:
+            self._split_saved_agents()
+        except Exception:
+            self.db.close()
+            raise
 
-    def agents(self) -> list[dict[str, Any]]:
-        return [json.loads(row[0]) for row in self.db.execute("SELECT data FROM agents")]
+    def _split_saved_agents(self) -> None:
+        """Separate existing assignments in one transaction. Keep event history intact."""
+        with self.db:
+            rows = self.db.execute(
+                "SELECT id, data FROM agents WHERE json_type(data, '$.current_run_id') IS NULL"
+            ).fetchall()
+            for key, data in rows:
+                agent = Agent.from_snapshot(json.loads(data))
+                if agent.id != key:
+                    raise ValueError("Saved agent identity is inconsistent. Inspect the records.")
+                run = agent.current
+                if run_id := run.get("run_id"):
+                    if parent := run.get("parent"):
+                        links = self.db.execute(
+                            "SELECT DISTINCT json_extract(data, '$.payload.run_id') FROM events "
+                            "WHERE json_extract(data, '$.kind')='team.assigned' "
+                            "AND json_extract(data, '$.agent_id')=? "
+                            "AND json_extract(data, '$.payload.target_run_id')=?",
+                            (parent, run_id),
+                        ).fetchall()
+                        if len(links) != 1 or not links[0][0] or not run.get("root_run_id"):
+                            raise ValueError(f"Inspect the parent assignment for {run_id}.")
+                        run["parent_run_id"] = links[0][0]
+                    run["root_run_id"] = run.get("root_run_id") or run_id
+                self._save_agent(agent)
+
+    def _save_agent(self, agent: Agent) -> None:
+        run = agent.current
+        run_id = run.get("run_id")
+        identity = {**agent.identity(), "current_run_id": run_id}
+        if run_id:
+            changed = self.db.execute(
+                "INSERT INTO assignments VALUES (?,?,?,?) "
+                "ON CONFLICT(run_id) DO UPDATE SET data=excluded.data "
+                "WHERE agent_id=excluded.agent_id AND root_run_id=excluded.root_run_id",
+                (run_id, agent.id, run["root_run_id"], json.dumps(run)),
+            )
+            if not changed.rowcount:
+                raise ValueError(f"Inspect conflicting assignment ownership for {run_id}.")
+        else:
+            identity["idle"] = run
+        self.db.execute(
+            "INSERT INTO agents VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data",
+            (agent.id, json.dumps(identity)),
+        )
+
+    def save_agent(self, agent: Agent) -> None:
+        with self.db:
+            self._save_agent(agent)
+
+    def assignment(self, run_id: str) -> dict[str, Any]:
+        row = self.db.execute(
+            "SELECT agent_id,root_run_id,data FROM assignments WHERE run_id=?", (run_id,)
+        ).fetchone()
+        if not row:
+            raise ValueError(f"Inspect missing assignment {run_id}.")
+        run = json.loads(row["data"])
+        if run["run_id"] != run_id or run["root_run_id"] != row["root_run_id"]:
+            raise ValueError(f"Inspect inconsistent assignment {run_id}.")
+        return {**run, "agent_id": row["agent_id"]}
+
+    def agents(self) -> list[Agent]:
+        agents = []
+        for key, data in self.db.execute("SELECT id,data FROM agents"):
+            identity = json.loads(data)
+            if identity["id"] != key:
+                raise ValueError(f"Inspect saved agent {key}.")
+            if run_id := identity.pop("current_run_id"):
+                current = self.assignment(run_id)
+                if current.pop("agent_id") != key:
+                    raise ValueError(f"Inspect the owner of assignment {run_id}.")
+            else:
+                current = identity.pop("idle")
+            agents.append(Agent(current=current, **identity))
+        return agents
+
+    def mission_runs(self, root: str) -> set[str]:
+        rows = self.db.execute("SELECT run_id FROM assignments WHERE root_run_id=?", (root,))
+        runs = {row[0] for row in rows}
+        # Assignment events also cover older workers that had already moved to another task.
+        runs.update(
+            event["payload"]["run_id"]
+            for event in self.assignments(root)
+            if event["kind"] == "agent.task"
+        )
+        return runs
 
     def event(self, record: dict[str, Any]) -> dict[str, Any]:
         with self.db:

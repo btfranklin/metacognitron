@@ -121,8 +121,8 @@ class OpenAIProvider:
         if usage is None:
             # The engine must record this as unpriced. Do not invent zero usage.
             raise ProviderError("The provider response has no usage record.", payload.get("id", ""))
+        usage["route"] = self.backend
         if request.web_search or searches:
-            usage["route"] = self.backend
             usage["rate_model"] = request.model
             known_actions = {"search", "open_page", "find_in_page"}
             usage["web_search_calls"] = (

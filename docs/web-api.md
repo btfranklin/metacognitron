@@ -25,6 +25,7 @@ All routes use the same origin. The local server binds to loopback.
   "expenses": {"total_usd":"0.000000","calls":0,"input_tokens":0,"output_tokens":0,
     "cached_input_tokens":0,"cache_write_tokens":0,"priced_calls":0,"unpriced_calls":0,
     "complete_cost_usd":"0.000000"},
+  "summary_expense_revision": 0,
   "events": [{"id":1,"kind":"agent.created","agent_id":"agent-id","time":"ISO time",
     "text":"Atlas joined","payload":{}}],
   "limits": {"max_agents":8,"swarm_budget_usd":"10.00"}
@@ -47,24 +48,36 @@ Agent states: `idle`, `thinking`, `reading`, `writing`, `running`, `editing_cont
   Agent state stores the selected values in `run_options`. These values stay with the
   task when it resumes or continues. Assigned workers inherit the search permission
   and the per-agent limits.
-- `POST /api/agents/{id}/message` with `{text}` sends a protected user message.
+- `POST /api/agents/{id}/message` with `{text, expected_run_id}` sends a protected user message.
   Current assigned workers receive the correction too. A completed task can continue
   under its existing limits. A paused or cancelled task stays stopped.
-- `POST /api/agents/{id}/control` with `{action: "pause"|"resume"|"cancel"}` controls a task.
+- `POST /api/agents/{id}/control` with `{action, expected_run_id}` controls a task.
+  Use `pause`, `resume`, or `cancel` for `action`.
+  Message and control requests must include the run ID shown for the agent.
+  Send `null` if the agent has no run. If the run changed, the service returns
+  HTTP 409 and skips the action.
 - `GET /api/agents/{id}/context` returns `{protected, working, revision, artifacts}`.
 - `GET /api/agents/{id}/artifacts/{reference}` retrieves a saved output with `offset` and `limit`.
   It returns `{reference, offset, text, next_offset, eof}`. Offsets and limits count Unicode code points.
   Use `next_offset` for the next page and stop when `eof` is true.
-- `GET /api/expenses` returns `{summary, records}` with per-call usage and rate data.
+- `GET /api/expenses` returns the agent ledger as `{summary, records}` with per-call
+  usage and rate data. The same response includes `summary_expenses` with its own
+  `{summary, records}` and `combined_usd` for both ledgers. The combined total is
+  `null` while a summary is in progress or when either ledger has an unknown cost.
+  Use `limit` from 0 to 200 to read recent records from each ledger with the full totals.
+  Omit `limit` to read all records. Records stay in the order in which the service saved them.
   Records include `recorded_at`, `run_id`, `agent_id`, `request_id`, provider response ID,
   model, service tier, raw usage, token categories, price source, and estimated cost.
   Unknown costs use `null`. Summary totals contain known costs; `complete_cost_usd` is
   `null` if any call has an unknown cost.
 - `GET /api/expenses.csv` exports the expense log.
 - `GET /api/events` is an SSE stream. Each `state` event contains a full state snapshot.
-  Each `activity` event contains an event record. The client reconnects and reads current state.
+  Each `activity` event contains an event record. The state field
+  `summary_expense_revision` changes when a summary call starts or its charge changes.
+  The client reconnects and reads current state.
 - `POST /api/workspace` with `{path, allow_shell}` changes the workspace while agents are stopped.
-- `POST /api/shared` with `{key,text,revision}` updates a board entry with a conflict check.
+- `POST /api/shared` with `{key, text, revision}` updates a board entry with a conflict check.
+  Send the exact saved key and revision to edit a note. Use revision zero for a new note.
 
 Agent messages have `{role: "user"|"assistant", text, time}`.
 Agent state also includes `parent`, `run_id`, and `root_run_id` for work ownership.

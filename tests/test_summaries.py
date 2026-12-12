@@ -69,8 +69,8 @@ async def workbench(tmp_path, summarize):
 async def task(swarm, text="Answer the question"):
     agent = swarm.create_agent("Atlas", "Reader")
     result = await swarm.run_task(agent["id"], text)
-    assert result["status"] == "completed"
-    return agent, f"/api/missions/{agent['run_id']}/summary"
+    assert result.status == "completed"
+    return swarm.get_agent(agent["id"]), f"/api/missions/{result.run_id}/summary"
 
 
 async def valid(data):
@@ -105,6 +105,21 @@ async def test_summary_opt_in_scoped_evidence_and_separate_charges(tmp_path):
         assert swarm.ledger.records() == previous
         expenses = (await client.get("/api/summary-expenses")).json()
         assert expenses["records"][0]["kind"] == "summary"
+        all_expenses = (await client.get("/api/expenses")).json()
+        assert all_expenses["summary"] == swarm.ledger.summary()
+        assert all_expenses["records"] == previous
+        assert all_expenses["summary_expenses"] == {
+            "summary": expenses["summary"], "records": expenses["records"],
+        }
+        assert all_expenses["combined_usd"] == expenses["combined_usd"]
+        recent = (await client.get("/api/expenses?limit=1")).json()
+        assert recent == {**all_expenses, "records": previous[-1:]}
+        totals_only = (await client.get("/api/expenses?limit=0")).json()
+        assert totals_only == {
+            **all_expenses, "records": [],
+            "summary_expenses": {"summary": expenses["summary"], "records": []},
+        }
+        assert (await client.get("/api/expenses?limit=201")).status_code == 422
         assert Decimal(expenses["combined_usd"]) == (
             Decimal(swarm.ledger.summary()["total_usd"]) + Decimal(view["spent_usd"])
         )
@@ -138,18 +153,41 @@ async def test_two_tabs_stale_response_and_significance(tmp_path, monkeypatch):
     async with workbench(tmp_path, slow) as (swarm, client, sent):
         agent, url = await task(swarm)
         await client.put(url, json=ENABLE)
+        updates: asyncio.Queue = asyncio.Queue()
+        swarm.queues.add(updates)
         refresh = asyncio.create_task(client.post(url, json={}))
         await asyncio.wait_for(started.wait(), timeout=3)
+        pending_event = updates.get_nowait()
+        assert pending_event["type"] == "state"
+        assert pending_event["data"]["summary_expense_revision"] == 1
+        pending = (await client.get("/api/expenses")).json()
+        assert pending["combined_usd"] is None
+        assert pending["summary_expenses"]["summary"]["calls"] == 0
         assert (await client.post(url, json={})).json()["summary"] is None
         swarm.emit("agent.woken", agent["id"], "Continued", {"run_id": agent["run_id"]})
+        assert updates.get_nowait()["type"] == "activity"
+        assert updates.get_nowait()["type"] == "state"
         release.set()
         assert (await refresh).json()["summary"] is None
+        completed_event = updates.get_nowait()
+        assert completed_event["type"] == "state"
+        assert completed_event["data"]["summary_expense_revision"] == 2
+        completed = (await client.get("/api/expenses")).json()
+        assert completed["combined_usd"] is not None
+        assert completed["summary_expenses"]["summary"]["calls"] == 1
+        swarm.queues.discard(updates)
         now += 29
         assert (await client.post(url, json={})).json()["summary"] is None
         assert len(sent) == 1
         now += 1
         view = (await client.post(url, json={})).json()
         assert view["summary"]["text"] and len(sent) == 2
+        all_charges = (await client.get("/api/expenses")).json()
+        recent_charges = (await client.get("/api/expenses?limit=1")).json()
+        assert all_charges["combined_usd"] == recent_charges["combined_usd"]
+        recent_summaries = recent_charges["summary_expenses"]
+        assert recent_summaries["summary"]["calls"] == 2
+        assert recent_summaries["records"] == all_charges["summary_expenses"]["records"][-1:]
         now += 60
         swarm.emit("model.reply", agent["id"], "New reply", {"run_id": agent["run_id"]})
         assert (await client.post(url, json={})).json() == view
@@ -180,8 +218,11 @@ async def test_summary_fails_closed_without_stopping_agent_work(tmp_path, invali
         assert len(sent) == 1
         if invalid == "unavailable":
             assert (await client.get("/api/summary-expenses")).json()["combined_usd"] is None
+            charges = (await client.get("/api/expenses")).json()
+            assert charges["combined_usd"] is None
+            assert charges["summary_expenses"]["records"][0]["cost_usd"] is None
         again = await swarm.run_task(agent["id"], "Continue")
-        assert again["status"] == "completed"
+        assert again.status == "completed"
 
 
 async def test_interruption_blocks_only_this_summary_budget(tmp_path):

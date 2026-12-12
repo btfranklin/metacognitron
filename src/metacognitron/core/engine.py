@@ -8,13 +8,14 @@ import inspect
 import json
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from decimal import Decimal
 from importlib.resources import files
 from typing import Any
 
 from .context import Context
 from .ledger import ExpenseLedger
-from .models import Limits, ModelReply, ModelRequest, ToolCall, Usage
+from .models import Limits, ModelReply, ModelRequest, ToolCall
 from .provider import Provider, ProviderError, ToolRejectedError, ToolSet
 from .store import RunStore
 from .tokenizer import tokenizer_cached
@@ -90,7 +91,8 @@ class Engine:
         self.done = False
         self.result: str | None = None
         self.stop_reason: str | None = None
-        self._started_at = time.monotonic()
+        self._started_at: float | None = None
+        self._turn_timeout: asyncio.Timeout | None = None
         self._elapsed_before = 0.0
         self._response_instructions: tuple[str, str] | None = None
         self._action_states: dict[str, str] = {}
@@ -103,23 +105,35 @@ class Engine:
     def _definitions(self) -> list[dict[str, Any]]:
         return tool_definitions(self.tools, request_search=self.web_search)
 
-    def _record_event(self, kind: str, payload: dict[str, Any]) -> None:
+    def _record_event(self, kind: str, payload: dict[str, Any]) -> asyncio.Future[Any] | None:
         self.store.append(kind, payload)
+        return self._notify_event(kind, payload)
+
+    def _notify_event(self, kind: str, payload: dict[str, Any]) -> asyncio.Future[Any] | None:
         if self.on_event is not None:
             try:
                 value = self.on_event(kind, payload)
             except Exception:
-                return
+                return None
             if inspect.isawaitable(value):
                 try:
                     task = asyncio.ensure_future(value)
-                    task.add_done_callback(lambda finished: finished.exception())
+                    task.add_done_callback(
+                        lambda finished: None if finished.cancelled() else finished.exception()
+                    )
+                    return task
                 except RuntimeError:
                     if inspect.iscoroutine(value):
                         value.close()
+        return None
 
-    async def _emit(self, kind: str, payload: dict[str, Any]) -> None:
-        self._record_event(kind, payload)
+    async def _emit(
+        self, kind: str, payload: dict[str, Any], *, wait_for_callback: bool = False
+    ) -> None:
+        task = self._record_event(kind, payload)
+        if wait_for_callback and task is not None:
+            with suppress(Exception):
+                await task
 
     def add_instructions(self, text: str) -> None:
         addition = text.strip()
@@ -232,13 +246,54 @@ class Engine:
         return request_tokens + framing_margin + value.max_output_tokens
 
     def _elapsed(self) -> float:
-        return self._elapsed_before + time.monotonic() - self._started_at
+        if self._started_at is None:
+            return self._elapsed_before
+        return self._elapsed_before + (time.monotonic() - self._started_at)
+
+    def _start_turn_clock(self, timeout: asyncio.Timeout) -> None:
+        self._started_at = time.monotonic()
+        remaining = self.limits.max_seconds - self._elapsed_before
+        timeout.reschedule(asyncio.get_running_loop().time() + remaining)
+
+    def _stop_turn_clock(self) -> None:
+        self._elapsed_before = self._elapsed()
+        self._started_at = None
+
+    def _time_limit_reached(self) -> bool:
+        return self._elapsed() >= self.limits.max_seconds or (
+            self._turn_timeout is not None and self._turn_timeout.expired()
+        )
+
+    def _check_time_limit(self) -> None:
+        if self._time_limit_reached():
+            raise RunLimitError("Run time limit reached.")
+
+    def _interruption_reason(self) -> str:
+        if self._turn_timeout is not None and self._turn_timeout.expired():
+            return "the time limit"
+        return "cancellation"
+
+    async def wait_while_paused(self, signal: asyncio.Event) -> None:
+        """Wait for an explicit pause to end without using the active run time."""
+        timeout = self._turn_timeout
+        if timeout is None:
+            await signal.wait()
+            return
+        if self._time_limit_reached():
+            raise ToolRejectedError("Run time limit reached before dispatch.")
+        if signal.is_set():
+            return
+        self._stop_turn_clock()
+        timeout.reschedule(None)
+        try:
+            await signal.wait()
+        finally:
+            self._start_turn_clock(timeout)
 
     def _check_remaining_budget(self) -> Decimal | None:
         if self.calls_used >= self.limits.max_calls:
             raise RunLimitError("Model call limit reached.")
-        if self._elapsed() >= self.limits.max_seconds:
-            raise RunLimitError("Run time limit reached.")
+        self._check_time_limit()
         summary = self.ledger.summary(run_id=self.run_id)
         cost = summary.get("complete_cost_usd")
         if summary.get("unpriced_calls", 0):
@@ -253,24 +308,24 @@ class Engine:
         estimate = self.request_token_estimate(request)
         if estimate > self.limits.context_tokens:
             raise RunLimitError("The complete model request exceeds the context token limit.")
+        # A managed provider also uses this quote to reserve funds at dispatch.
+        reservation = getattr(self.provider, "reservation", None)
+        if reservation is not None:
+            amount, search = reservation(request)
+            if cost is not None and cost + amount > self.limits.max_cost_usd:
+                raise RunLimitError.reservation(
+                    amount, self.limits.max_cost_usd - cost, search, scope="run"
+                )
+            return
         framing_margin = 256 + 8 * (len(request.input) + len(request.tools))
         input_tokens = max(0, estimate - request.max_output_tokens - framing_margin)
         rate_model = request.model.split("/", 1)[-1]
         # Keep the higher rate when the provider does not specify a tier.
         tier_for = getattr(self.provider, "service_tier_for", None)
         tier = "default" if tier_for and tier_for(request.model) == "default" else "fast"
-        fresh_quote = self.ledger.estimate(
-            rate_model,
-            Usage(input_tokens=input_tokens, output_tokens=request.max_output_tokens),
-            service_tier=tier,
+        quote = self.ledger.input_reserve(
+            rate_model, input_tokens, request.max_output_tokens, service_tier=tier
         )
-        write_quote = self.ledger.estimate(
-            rate_model,
-            Usage(input_tokens, request.max_output_tokens, cache_write_tokens=input_tokens),
-            service_tier=tier,
-        )
-        quotes = [value for value in (fresh_quote, write_quote) if value is not None]
-        quote = max(quotes) if quotes else None
         if quote is None and getattr(self.provider, "backend", None) == "openrouter":
             raise RunLimitError("No verified price for this OpenRouter model.")
         search_reserve = Decimal("0")
@@ -314,9 +369,13 @@ class Engine:
             await self.checkpoint()
         while not self.done:
             try:
-                await self._step()
-            except RunLimitError, asyncio.CancelledError:
+                await self._execute_step()
+            except RunLimitError:
                 self.save_checkpoint()
+                raise
+            except asyncio.CancelledError:
+                with suppress(Exception):
+                    self.save_checkpoint()
                 raise
             await self.checkpoint()
         if self.stop_reason or self.result is None:
@@ -326,31 +385,51 @@ class Engine:
     async def step(self) -> ModelReply | None:
         self._check_idle()
         async with self._executing:
-            return await self._step()
+            return await self._execute_step()
 
-    async def _step(self) -> ModelReply | None:
+    async def _execute_step(self) -> ModelReply | None:
         if self.done:
             return None
-        request_id = f"{self.run_id}:{self.calls_used + 1}"
+        timeout = asyncio.timeout(None)
+        self._turn_timeout = timeout
         try:
-            if self.tail and (
-                self.model == _AUTO_CODE_MODEL
-                or self._tail_model == _AUTO_CODE_MODEL
-                or (self._tail_model is not None and self._tail_model != self.model)
-                or (
-                    self.model_route is not None
-                    and self._tail_route != self.model_route(self.model)
-                )
-            ):
-                validate_tail(self.tail)
-                await self._fold_tail(portable=True)
-            request = self._request()
-            self._check_limits(request)
+            async with timeout:
+                self._start_turn_clock(timeout)
+                return await self._step()
+        except TimeoutError as exc:
+            if not timeout.expired():
+                raise
+            error = RunLimitError("Run time limit reached.")
+            self._stop_for_limit(error)
+            raise error from exc
         except RunLimitError as exc:
-            self.done = True
-            self.stop_reason = str(exc)
-            await self._emit("run_stopped", {"reason": self.stop_reason})
+            self._stop_for_limit(exc)
             raise
+        finally:
+            self._stop_turn_clock()
+            self._turn_timeout = None
+
+    def _stop_for_limit(self, error: RunLimitError) -> None:
+        self.done = True
+        if self.stop_reason:
+            self.stop_reason = f"{error} {self.stop_reason}"
+        else:
+            self.stop_reason = str(error)
+        self._record_event("run_stopped", {"reason": self.stop_reason})
+
+    async def _step(self) -> ModelReply | None:
+        request_id = f"{self.run_id}:{self.calls_used + 1}"
+        if self.tail and (
+            self.model == _AUTO_CODE_MODEL
+            or self._tail_model == _AUTO_CODE_MODEL
+            or (self._tail_model is not None and self._tail_model != self.model)
+            or (self.model_route is not None and self._tail_route != self.model_route(self.model))
+        ):
+            validate_tail(self.tail)
+            await self._fold_tail(portable=True)
+        request = self._request()
+        self._check_limits(request)
+        self._check_time_limit()
 
         self._response_instructions = self._protected_instructions()
         self._search_requested = False
@@ -370,29 +449,39 @@ class Engine:
             },
         )
         try:
+            self._check_time_limit()
+        except RunLimitError as exc:
+            self._record_event(
+                "model_request_rejected", {"request_id": request_id, "reason": str(exc)}
+            )
+            raise
+        try:
             reply = await self.provider.complete(request)
         except asyncio.CancelledError:
             self.done = True
+            interrupted = self._interruption_reason()
             self.stop_reason = (
-                "Provider outcome is unknown after cancellation; inspect the attempt."
+                f"Provider outcome is unknown after {interrupted}; inspect the attempt."
             )
-            self.ledger.record_unknown(
-                self.run_id,
-                self.agent_id,
-                request_id,
-                self.model,
-                "cancelled provider request",
-                request_id,
-                route=route,
-            )
-            self._record_event(
-                "provider_attempt_unknown",
-                {
-                    "request_id": request_id,
-                    "attempt_id": request_id,
-                    "error": "Cancelled during provider request.",
-                },
-            )
+            with suppress(Exception):
+                self.ledger.record_unknown(
+                    self.run_id,
+                    self.agent_id,
+                    request_id,
+                    self.model,
+                    self.stop_reason,
+                    request_id,
+                    route=route,
+                )
+            with suppress(Exception):
+                self._record_event(
+                    "provider_attempt_unknown",
+                    {
+                        "request_id": request_id,
+                        "attempt_id": request_id,
+                        "error": self.stop_reason,
+                    },
+                )
             raise
         except RunLimitError as exc:
             self.done = True
@@ -440,31 +529,13 @@ class Engine:
             )
             return None
 
-        self.ledger.record(self.run_id, self.agent_id, reply, request_id=request_id)
-        await self._emit(
-            "model_reply",
-            {
-                "request_id": request_id,
-                "response_id": reply.id,
-                "model": reply.model,
-                "status": reply.status,
-                "text": reply.text,
-                "output": reply.output,
-                "web_search": reply.web_search,
-                "calls": [
-                    {"id": call.id, "name": call.name, "arguments": call.arguments}
-                    for call in reply.calls
-                ],
-                "usage": {
-                    "input_tokens": reply.usage.input_tokens,
-                    "output_tokens": reply.usage.output_tokens,
-                    "cached_input_tokens": reply.usage.cached_input_tokens,
-                    "cache_write_tokens": reply.usage.cache_write_tokens,
-                },
-                "service_tier": reply.service_tier,
-                "raw_usage": reply.raw_usage,
-            },
-        )
+        try:
+            self._record_reply(request_id, reply)
+        except Exception as exc:
+            self.done = True
+            self.stop_reason = "Cannot save the provider reply; inspect the attempt before resume."
+            raise RunStoppedError(self.stop_reason) from exc
+        self._check_time_limit()
         if reply.status != "completed":
             self.done = True
             if (
@@ -510,9 +581,16 @@ class Engine:
             await self._emit("run_stopped", {"reason": self.stop_reason})
             return reply
 
-        await self._fold_tail()
+        try:
+            await self._fold_tail()
+        except Exception as exc:
+            self.done = True
+            self.stop_reason = "Cannot save the previous exchange; inspect the run."
+            raise RunStoppedError(self.stop_reason) from exc
+        self._check_time_limit()
         if not reply.calls:
             reason = self.completion_guard() if self.completion_guard is not None else None
+            self._check_time_limit()
             if not reason and self.completion_validator is not None:
                 try:
                     reason = self.completion_validator(reply.text)
@@ -525,6 +603,7 @@ class Engine:
                     self.stop_reason = f"Completion validator failed: {type(exc).__name__}."
                     await self._emit("run_stopped", {"reason": self.stop_reason})
                     return reply
+            self._check_time_limit()
             if self._response_instructions != self._protected_instructions():
                 await self._emit(
                     "model_reply_superseded",
@@ -536,7 +615,12 @@ class Engine:
                 )
                 return reply
             if reason:
-                reference = self.store.save_artifact(reply.text)
+                try:
+                    reference = self.store.save_artifact(reply.text)
+                except Exception as exc:
+                    self.done = True
+                    self.stop_reason = "Cannot save the deferred reply; inspect the run."
+                    raise RunStoppedError(self.stop_reason) from exc
                 self.context.working += "\n\n" + files("metacognitron.core").joinpath(
                     "prompts/completion-deferred.md"
                 ).read_text().format(reason=reason, reference=reference)
@@ -544,8 +628,14 @@ class Engine:
                 await self._emit("completion_deferred", {"reason": reason})
                 return reply
             self.done = True
+            try:
+                self.store.append("run_completed", {"result": reply.text})
+            except Exception as exc:
+                self.stop_reason = "Cannot save the completion record; inspect the run."
+                raise RunStoppedError(self.stop_reason) from exc
             self.result = reply.text
-            await self._emit("run_completed", {"result": self.result})
+            self._stop_turn_clock()
+            self._notify_event("run_completed", {"result": self.result})
             return reply
 
         output_items = list(reply.output)
@@ -575,19 +665,59 @@ class Engine:
         self.tail = tail
         self._tail_model = request.model
         self._tail_route = (reply.raw_usage or {}).get("route")
-        for call in reply.calls:
-            text = await self._run_tool(call)
-            text = self._fit_observation(call.id, text)
-            for item in self.tail:
-                if item.get("type") == "function_call_output" and item.get("call_id") == call.id:
-                    item["output"] = text
-                    break
-        validate_tail(self.tail)
+        try:
+            for index, call in enumerate(reply.calls):
+                self._check_time_limit()
+                try:
+                    text = await self._run_tool(call)
+                    self._check_time_limit()
+                    self._fit_observation(call.id, text)
+                except RunStoppedError:
+                    raise
+                except Exception as exc:
+                    self.done = True
+                    self.stop_reason = f"Cannot prepare the saved result of action {call.id}."
+                    raise RunStoppedError(self.stop_reason) from exc
+                self._check_time_limit()
+                if self.done and index + 1 < len(reply.calls):
+                    self._clear_tail()
+                    return reply
+            validate_tail(self.tail)
+        except (Exception, asyncio.CancelledError):
+            self._clear_tail()
+            raise
         return reply
+
+    def _record_reply(self, request_id: str, reply: ModelReply) -> None:
+        self.ledger.record(self.run_id, self.agent_id, reply, request_id=request_id)
+        self._record_event(
+            "model_reply",
+            {
+                "request_id": request_id,
+                "response_id": reply.id,
+                "model": reply.model,
+                "status": reply.status,
+                "text": reply.text,
+                "output": reply.output,
+                "web_search": reply.web_search,
+                "calls": [
+                    {"id": call.id, "name": call.name, "arguments": call.arguments}
+                    for call in reply.calls
+                ],
+                "usage": {
+                    "input_tokens": reply.usage.input_tokens,
+                    "output_tokens": reply.usage.output_tokens,
+                    "cached_input_tokens": reply.usage.cached_input_tokens,
+                    "cache_write_tokens": reply.usage.cache_write_tokens,
+                },
+                "service_tier": reply.service_tier,
+                "raw_usage": reply.raw_usage,
+            },
+        )
 
     def _fit_observation(self, call_id: str, text: str) -> str:
         """Keep full results saved while fitting the active observation to the request."""
-        reference = self.store.save_artifact(text)
+        reference = self._action_results.get(call_id) or self.store.save_artifact(text)
         item = next(
             value
             for value in self.tail
@@ -635,19 +765,7 @@ class Engine:
         try:
             self.check_action_instructions()
         except ToolRejectedError as exc:
-            text = f"Action rejected before execution: {exc}"
-            self._action_states[call.id] = "rejected"
-            self._action_results[call.id] = self.store.save_artifact(text)
-            await self._emit(
-                "tool_action_rejected",
-                {
-                    "call_id": call.id,
-                    "name": call.name,
-                    "arguments": call.arguments,
-                    "error": text,
-                },
-            )
-            return text
+            return self._save_action(call, "rejected", f"Action rejected before execution: {exc}")
 
         if self.web_search and call.name == "request_web_search":
             query = call.arguments.get("query")
@@ -675,49 +793,68 @@ class Engine:
             await self._emit(
                 "tool_action_started",
                 {"call_id": call.id, "name": call.name, "arguments": call.arguments},
+                wait_for_callback=True,
             )
+            self._check_time_limit()
+            self.check_action_instructions()
             if self.tools is None or not any(
                 tool["name"] == call.name for tool in self._tool_definitions
             ):
                 raise ToolRejectedError(f"No tool named {call.name!r} is available to this agent.")
+        except ToolRejectedError as exc:
+            return self._save_action(call, "rejected", f"Action rejected before execution: {exc}")
+        except RunLimitError:
+            self._save_action(call, "rejected", "Run time limit reached before dispatch.")
+            raise
+        except asyncio.CancelledError:
+            with suppress(RunStoppedError):
+                self._save_action(call, "rejected", "Execution was interrupted before dispatch.")
+            raise
+
+        try:
             result = await self.tools.execute(call.name, call.arguments, call.id)
         except asyncio.CancelledError:
-            self._action_states[call.id] = "unknown"
-            text = "Action outcome is unknown after cancellation."
-            self._action_results[call.id] = self.store.save_artifact(text)
-            self.done = True
-            self.stop_reason = f"Action {call.id} has an unknown outcome; inspect it before resume."
-            self._record_event(
-                "tool_action_unknown", {"call_id": call.id, "name": call.name, "error": text}
-            )
+            interrupted = self._interruption_reason()
+            with suppress(RunStoppedError):
+                self._save_action(
+                    call, "unknown", f"Action outcome is unknown after {interrupted}."
+                )
             raise
         except ToolRejectedError as exc:
-            self._action_states[call.id] = "rejected"
-            text = f"Action rejected before execution: {exc}"
-            self._action_results[call.id] = self.store.save_artifact(text)
-            await self._emit(
-                "tool_action_rejected", {"call_id": call.id, "name": call.name, "error": text}
-            )
-            return text
+            return self._save_action(call, "rejected", f"Action rejected before execution: {exc}")
         except Exception as exc:
-            self._action_states[call.id] = "unknown"
-            text = f"Action outcome is unknown after {type(exc).__name__}: {exc}"
-            self._action_results[call.id] = self.store.save_artifact(text)
-            await self._emit(
-                "tool_action_unknown", {"call_id": call.id, "name": call.name, "error": text}
+            return self._save_action(
+                call, "unknown", f"Action outcome is unknown after {type(exc).__name__}: {exc}"
             )
+        return self._save_action(call, "completed", result)
+
+    def _save_action(self, call: ToolCall, state: str, result: Any) -> str:
+        if state == "unknown":
             self.done = True
             self.stop_reason = f"Action {call.id} has an unknown outcome; inspect it before resume."
-            return text
-
-        text = self._result_text(result)
-        reference = self.store.save_artifact(text)
-        self._action_states[call.id] = "completed"
+        try:
+            text = self._result_text(result)
+            reference = self.store.save_artifact(text)
+            kind = f"tool_action_{state}"
+            payload: dict[str, Any] = {
+                "call_id": call.id, "name": call.name, "artifact": reference
+            }
+            if state == "completed":
+                payload["result"] = text
+            else:
+                payload["error"] = text
+            if state == "rejected":
+                payload["arguments"] = call.arguments
+            self.store.append(kind, payload)
+        except Exception as exc:
+            self.done = True
+            self.stop_reason = (
+                f"Cannot save the result of action {call.id}. Inspect it before you resume."
+            )
+            raise RunStoppedError(self.stop_reason) from exc
+        self._action_states[call.id] = state
         self._action_results[call.id] = reference
-        await self._emit(
-            "tool_action_completed",
-            {"call_id": call.id, "name": call.name, "artifact": reference, "result": text},
-        )
+        self._notify_event(kind, payload)
         return text
 
     async def _edit_context(self, arguments: dict[str, Any], call_id: str) -> str:
@@ -872,18 +1009,18 @@ class Engine:
                 + "\n\n".join(records)
             )
             self.context.working = (self.context.working + heading).strip()
+        self._clear_tail()
+        await self._emit("context_exchange_folded", {"items": len(records), "artifact": reference})
+
+    def _clear_tail(self) -> None:
         self.tail = []
         self._tail_model = None
         self._tail_route = None
-        await self._emit("context_exchange_folded", {"items": len(records), "artifact": reference})
 
     def _result_text(self, result: Any) -> str:
         if isinstance(result, str):
             return result
-        try:
-            return json.dumps(result, ensure_ascii=False, sort_keys=True, default=str)
-        except TypeError, ValueError:
-            return str(result)
+        return json.dumps(result, ensure_ascii=False, sort_keys=True, default=str)
 
     def save_checkpoint(self) -> tuple[str, int]:
         state = {
@@ -893,6 +1030,7 @@ class Engine:
             "instructions": self._system_prompt,
             "web_search": self.web_search,
             "search_requested": self._search_requested,
+            "requires_completion_guard": self.completion_guard is not None,
             "requires_completion_validator": self.completion_validator is not None,
             "context": self.context.snapshot(),
             "tail": self.tail,
@@ -945,9 +1083,11 @@ class Engine:
             raise ValueError("The checkpoint belongs to a different run or agent.")
         if "instructions" not in state:
             raise ValueError("This checkpoint has no saved host instructions. Inspect the run.")
-        if state.get("requires_completion_validator") and not state["done"]:
-            if completion_validator is None:
+        if not state["done"]:
+            if state.get("requires_completion_validator") and completion_validator is None:
                 raise ValueError("Supply the completion validator to resume this run.")
+            if state.get("requires_completion_guard") and completion_guard is None:
+                raise ValueError("Supply the completion guard to resume this run.")
         if "limits" in state:
             limits = Limits.restore(state["limits"], limits)
         elif limits is None and not state["done"]:
@@ -1004,6 +1144,7 @@ class Engine:
         provider_unknown: list[dict[str, Any]] = []
         provider_rejected: list[dict[str, Any]] = []
         state_advanced = False
+        saved_stop_reason = None
         for event in events:
             payload = event["payload"]
             if event["kind"] == "model_request":
@@ -1012,6 +1153,8 @@ class Engine:
                 engine.calls_used = max(
                     engine.calls_used, int(payload["request_id"].rsplit(":", 1)[-1])
                 )
+            elif event["kind"] == "run_stopped":
+                saved_stop_reason = payload["reason"]
             elif event["kind"] == "steering":
                 engine._search_requested = False
                 engine.context.add_constraint(payload["text"])
@@ -1050,8 +1193,18 @@ class Engine:
                         "error": "Process stopped after action start.",
                     },
                 )
-        for call_id, state_value in list(engine._action_states.items()):
-            if state_value == "started":
+        checkpoint_started = [
+            call_id for call_id, value in engine._action_states.items() if value == "started"
+        ]
+        if checkpoint_started:
+            receipts = {record["call_id"]: record for record in store.action_records()}
+            for call_id in checkpoint_started:
+                if (receipt := receipts.get(call_id)) is not None:
+                    state_advanced = True
+                    engine._action_states[call_id] = receipt["outcome"].removeprefix("tool_action_")
+                    if receipt["artifact"] is not None:
+                        engine._action_results[call_id] = receipt["artifact"]
+                    continue
                 recovered_unknown_action = True
                 engine._action_states[call_id] = "unknown"
                 engine._action_results[call_id] = store.save_artifact(
@@ -1098,4 +1251,7 @@ class Engine:
                     "error": "Process stopped before a provider response was saved.",
                 },
             )
+        if saved_stop_reason is not None:
+            engine.done = True
+            engine.stop_reason = saved_stop_reason
         return engine

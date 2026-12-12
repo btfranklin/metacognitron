@@ -39,8 +39,12 @@ async def test_team_tool_reports_bounded_state_and_shared_notes(tmp_path):
     swarm = make_swarm(tmp_path, ScriptProvider(complete))
     lead = swarm.create_agent("Lead", "Coordinator")
     peer = swarm.create_agent("Peer", "Reviewer")
-    lead.update(task="Review the change", parent=None, run_id="run-lead")
-    peer.update(task="Check the parser", parent=lead["id"], run_id="run-peer")
+    swarm._agent(lead["id"]).current.update(
+        task="Review the change", parent=None, run_id="run-lead"
+    )
+    swarm._agent(peer["id"]).current.update(
+        task="Check the parser", parent=lead["id"], run_id="run-peer"
+    )
     swarm.records.share("finding", "Parser accepts empty input", peer["id"], 0)
 
     team = swarm.team(lead["id"])
@@ -132,9 +136,9 @@ async def test_idle_peer_observation_survives_assignment(tmp_path):
     assert assigned["payload"] == {
         "target": peer["id"],
         "task": "Inspect one module",
-        "run_id": coordinator["run_id"],
-        "target_run_id": peer["run_id"],
-        "root_run_id": coordinator["root_run_id"],
+        "run_id": swarm.get_agent(coordinator["id"])["run_id"],
+        "target_run_id": swarm.get_agent(peer["id"])["run_id"],
+        "root_run_id": swarm.get_agent(coordinator["id"])["root_run_id"],
     }
     finish_coordinator.set()
     await asyncio.wait_for(swarm.jobs[coordinator["id"]], 5)
@@ -168,9 +172,9 @@ async def test_same_task_message_wakes_completed_peer_in_existing_run(tmp_path):
     await asyncio.wait_for(coordinator_entered.wait(), 5)
     swarm.assign_task(coordinator["id"], peer["id"], "Inspect one module")
     await asyncio.wait_for(swarm.jobs[peer["id"]], 5)
-    old_run_id = peer["run_id"]
+    old_run_id = swarm.get_agent(peer["id"])["run_id"]
     old_limit = swarm.engines[peer["id"]].limits.max_calls
-    assert peer["status"] == "completed"
+    assert swarm.get_agent(peer["id"])["status"] == "completed"
     assert swarm.engines[peer["id"]].calls_used == 1
 
     swarm.send_peer_observation(peer["id"], "same-task observation 62485", sender=coordinator["id"])
@@ -183,11 +187,11 @@ async def test_same_task_message_wakes_completed_peer_in_existing_run(tmp_path):
     )
     assert observed["agent_id"] == peer["id"]
     assert observed["payload"]["sender"] == coordinator["id"]
-    assert observed["payload"]["sender_run_id"] == coordinator["run_id"]
+    assert observed["payload"]["sender_run_id"] == swarm.get_agent(coordinator["id"])["run_id"]
     assert observed["payload"]["run_id"] == old_run_id
 
-    assert peer["status"] == "completed"
-    assert peer["run_id"] == old_run_id
+    assert swarm.get_agent(peer["id"])["status"] == "completed"
+    assert swarm.get_agent(peer["id"])["run_id"] == old_run_id
     assert swarm.engines[peer["id"]].limits.max_calls == old_limit
     assert swarm.engines[peer["id"]].calls_used == 2
     finish_coordinator.set()
@@ -236,11 +240,17 @@ async def test_observations_do_not_wake_idle_paused_or_cancelled_peers(tmp_path)
         cancelled["id"], "observation for cancelled peer", sender=coordinator["id"]
     )
     swarm.send_peer_observation(idle["id"], "observation for idle peer", sender=coordinator["id"])
-    assert paused["status"] == "paused" and swarm.jobs[paused["id"]] is paused_job
+    assert (
+        swarm.get_agent(paused["id"])["status"] == "paused"
+        and swarm.jobs[paused["id"]] is paused_job
+    )
     assert not paused_job.done()
-    assert cancelled["status"] == "cancelled" and swarm.jobs[cancelled["id"]] is cancelled_job
+    assert (
+        swarm.get_agent(cancelled["id"])["status"] == "cancelled"
+        and swarm.jobs[cancelled["id"]] is cancelled_job
+    )
     assert cancelled_job.done()
-    assert idle["status"] == "idle" and idle["id"] not in swarm.jobs
+    assert swarm.get_agent(idle["id"])["status"] == "idle" and idle["id"] not in swarm.jobs
     assert swarm.engines[paused["id"]].calls_used == 1
     assert swarm.engines[cancelled["id"]].calls_used == 1
     release.set()
@@ -308,12 +318,12 @@ async def test_unrelated_coordinator_message_does_not_wake_completed_peer(tmp_pa
     swarm.assign_task(parent_a["id"], peer["id"], "Inspect one module")
     await asyncio.wait_for(swarm.jobs[peer["id"]], 5)
     peer_job = swarm.jobs[peer["id"]]
-    peer_run_id = peer["run_id"]
+    peer_run_id = swarm.get_agent(peer["id"])["run_id"]
 
     swarm.send_peer_observation(peer["id"], "unrelated coordinator note", sender=parent_b["id"])
-    assert peer["status"] == "completed"
+    assert swarm.get_agent(peer["id"])["status"] == "completed"
     assert swarm.jobs[peer["id"]] is peer_job and peer_job.done()
-    assert peer["run_id"] == peer_run_id
+    assert swarm.get_agent(peer["id"])["run_id"] == peer_run_id
     assert swarm.engines[peer["id"]].calls_used == 1
 
     release_parents.set()
@@ -349,8 +359,8 @@ async def test_cancelling_coordinator_cancels_running_children(tmp_path):
     await asyncio.wait_for(swarm.jobs[parent["id"]], 5)
     await asyncio.wait_for(child_job, 5)
 
-    assert parent["status"] == "cancelled"
-    assert child["status"] == "cancelled"
+    assert swarm.get_agent(parent["id"])["status"] == "cancelled"
+    assert swarm.get_agent(child["id"])["status"] == "cancelled"
     await swarm.close()
 
 
@@ -384,8 +394,8 @@ async def test_assign_task_reuses_idle_peer_and_rejects_self_or_busy_peer(tmp_pa
     )
     assert result["agent_id"] == peer["id"]
     await asyncio.wait_for(peer_entered.wait(), 5)
-    assert peer["parent"] == coordinator["id"]
-    assert peer.get("root_task") == "Root user task"
+    assert swarm.get_agent(peer["id"])["parent"] == coordinator["id"]
+    assert swarm.get_agent(peer["id"]).get("root_task") == "Root user task"
     with pytest.raises(ToolRejectedError, match="self|another agent|available|task"):
         await coder.execute(
             "assign_task",
@@ -444,7 +454,7 @@ async def test_coordinator_waits_for_child_then_gets_a_turn_with_child_result(tm
     assert not swarm.jobs[parent["id"]].done()
     finish_child.set()
     await asyncio.wait_for(swarm.jobs[parent["id"]], 5)
-    assert parent["status"] == "completed"
+    assert swarm.get_agent(parent["id"])["status"] == "completed"
     assert parent_calls >= 3
     assert any(
         event["kind"] == "completion_deferred"
@@ -514,7 +524,7 @@ async def test_completed_worker_continues_after_restart_without_resetting_its_ru
     await asyncio.wait_for(original.jobs[worker["id"]], 5)
     release_parent.set()
     await asyncio.wait_for(original.jobs[parent["id"]], 5)
-    run_id = worker["run_id"]
+    run_id = original.get_agent(worker["id"])["run_id"]
     initial_calls = original.ledger.summary()["calls"]
     await original.close()
 

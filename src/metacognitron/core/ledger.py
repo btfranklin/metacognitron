@@ -4,18 +4,65 @@ from __future__ import annotations
 
 import csv
 import json
+from collections import defaultdict
+from copy import deepcopy
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from decimal import Decimal
 from importlib.resources import files
 from pathlib import Path
+from threading import RLock
 from typing import Any
 
-from .jsonl import append_record, read_records
+from .jsonl import LogCorruptionError, append_record, read_records
 from .models import ModelReply, Usage
 from .provider import OPENROUTER_SEARCH_MAX_CHARACTERS, OPENROUTER_SEARCH_MAX_RESULTS
 from .store import RunStore
 
 _MICRO = Decimal("1000000")
+_TOKEN_FIELDS = ("input_tokens", "cached_input_tokens", "cache_write_tokens", "output_tokens")
+_Scope = tuple[str | None, str | None]
+_FileStamp = tuple[int, int, int, int, int]
+_RouteReceipts = dict[str | None, dict[tuple[str, str | None], dict[str, Any]]]
+
+
+@dataclass
+class _Totals:
+    tokens: dict[str, int] = field(default_factory=lambda: dict.fromkeys(_TOKEN_FIELDS, 0))
+    calls: int = 0
+    unpriced: int = 0
+    cost: Decimal = Decimal("0")
+
+    def add(self, row: dict[str, Any], cost: Decimal | None) -> None:
+        self.calls += 1
+        for key in _TOKEN_FIELDS:
+            self.tokens[key] += row[key] or 0
+        if cost is None:
+            self.unpriced += 1
+        else:
+            self.cost += cost
+
+
+class _ExpenseIndex:
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+        self.requests: dict[tuple[str, str], dict[str, Any]] = {}
+        self.receipts: dict[tuple[str, bool], _RouteReceipts] = defaultdict(dict)
+        self.totals: dict[_Scope, _Totals] = defaultdict(_Totals)
+
+    def add(self, row: dict[str, Any]) -> None:
+        agent_id, run_id, request_id = row["agent_id"], row["run_id"], row.get("request_id")
+        cost = Decimal(row["cost_usd"]) if row["cost_usd"] is not None else None
+        if cost is not None and (not cost.is_finite() or cost < 0):
+            raise ValueError("The recorded cost must be a finite, nonnegative number.")
+        for scope in ((None, None), (agent_id, None), (None, run_id), (agent_id, run_id)):
+            self.totals[scope].add(row, cost)
+        if request_id is not None:
+            self.requests.setdefault((run_id, request_id), row)
+        attempt = row["status"] == "unknown" and "raw_usage" not in row
+        route = self.receipts[row["response_id"], attempt].setdefault(row.get("route"), {})
+        route.setdefault((run_id, request_id), row)
+        self.rows.append(row)
 
 
 class ExpenseLedger:
@@ -24,9 +71,71 @@ class ExpenseLedger:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         rate_file = files("metacognitron.core").joinpath("rates.json")
         self.rate_data = json.loads(rate_file.read_text(encoding="utf-8"))
+        self._lock = RLock()
+        self._stamp: _FileStamp | None = None
+        self._index = _ExpenseIndex()
+
+    def _log_stamp(self) -> _FileStamp | None:
+        try:
+            stat = self.path.stat()
+        except FileNotFoundError:
+            return None
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+    def _refresh(self) -> None:
+        stamp = self._log_stamp()
+        if stamp == self._stamp:
+            return
+        index = _ExpenseIndex()
+        for row in read_records(self.path):
+            try:
+                index.add(row)
+            except (KeyError, TypeError, ValueError, ArithmeticError) as exc:
+                raise LogCorruptionError(
+                    f"Invalid expense in {self.path}: {exc} "
+                    "The file was kept unchanged. Inspect it before continuing."
+                ) from exc
+        self._index = index
+        self._stamp = stamp
+
+    def _append(self, row: dict[str, Any]) -> dict[str, Any]:
+        # Keep the cached row in the same form as the saved JSON.
+        encoded = json.dumps(row, ensure_ascii=False, separators=(",", ":"))
+        expected_size = (self._stamp[2] if self._stamp else 0) + len(encoded.encode()) + 1
+        cached = json.loads(encoded)
+        append_record(self.path, row)
+        stamp = self._log_stamp()
+        if (
+            stamp is not None
+            and stamp[2] == expected_size
+            and (self._stamp is None or stamp[:2] == self._stamp[:2])
+        ):
+            self._index.add(cached)
+            self._stamp = stamp
+        else:
+            self._refresh()
+        return row
 
     def records(self) -> list[dict[str, Any]]:
-        return read_records(self.path)
+        with self._lock:
+            self._refresh()
+            return deepcopy(self._index.rows)
+
+    def recent_records(self, limit: int) -> list[dict[str, Any]]:
+        """Return up to the given number of recent expenses in saved order."""
+        if limit < 0:
+            raise ValueError("The record limit must be nonnegative.")
+        if limit == 0:
+            return []
+        with self._lock:
+            self._refresh()
+            return deepcopy(self._index.rows[-limit:])
+
+    def record_for_request(self, run_id: str, request_id: str) -> dict[str, Any] | None:
+        """Look up the first saved expense for the request in this run."""
+        with self._lock:
+            self._refresh()
+            return deepcopy(self._index.requests.get((run_id, request_id)))
 
     def recover_requests(self, store: RunStore, run_id: str, agent_id: str) -> list[str]:
         """Reconcile saved requests before a restarted process can spend."""
@@ -46,43 +155,40 @@ class ExpenseLedger:
             for event in events
             if event["kind"] == "model_request_rejected"
         }
-        recorded = {
-            row["request_id"]
-            for row in self.records()
-            if row["run_id"] == run_id and row.get("request_id")
-        }
-        for request_id, request in requests.items():
-            if request_id in recorded or request_id in rejected:
-                continue
-            if request_id in replies:
-                response = replies[request_id]
-                self.record(
-                    run_id,
-                    agent_id,
-                    ModelReply(
-                        id=response["response_id"],
-                        text=response["text"],
-                        calls=[],
-                        output=response["output"],
-                        usage=Usage(**response["usage"]),
-                        model=response["model"],
-                        status=response["status"],
-                        service_tier=response["service_tier"],
-                        raw_usage=response.get("raw_usage"),
-                    ),
-                    request_id,
-                )
-            else:
-                self.record_unknown(
-                    run_id,
-                    agent_id,
-                    request_id,
-                    request["model"],
-                    "process stopped before usage was saved",
-                    request_id,
-                    kind=request.get("kind", "completion"),
-                    route=request.get("route"),
-                )
+        with self._lock:
+            self._refresh()
+            for request_id, request in requests.items():
+                if (run_id, request_id) in self._index.requests or request_id in rejected:
+                    continue
+                if request_id in replies:
+                    response = replies[request_id]
+                    self.record(
+                        run_id,
+                        agent_id,
+                        ModelReply(
+                            id=response["response_id"],
+                            text=response["text"],
+                            calls=[],
+                            output=response["output"],
+                            usage=Usage(**response["usage"]),
+                            model=response["model"],
+                            status=response["status"],
+                            service_tier=response["service_tier"],
+                            raw_usage=response.get("raw_usage"),
+                        ),
+                        request_id,
+                    )
+                else:
+                    self.record_unknown(
+                        run_id,
+                        agent_id,
+                        request_id,
+                        request["model"],
+                        "process stopped before usage was saved",
+                        request_id,
+                        kind=request.get("kind", "completion"),
+                        route=request.get("route"),
+                    )
         return [key for key in requests if key not in replies and key not in rejected]
 
     def model_rates(self, model: str, on: str | None = None) -> dict[str, str] | None:
@@ -120,6 +226,17 @@ class ExpenseLedger:
             + Decimal(usage.output_tokens) * rate["output"]
         ) / _MICRO
 
+    def input_reserve(
+        self, model: str, inputs: int, outputs: int, *, service_tier: str = "default"
+    ) -> Decimal | None:
+        """Reserve the higher charge for fresh input or a cache write, plus output."""
+        name = model.split("/", 1)[-1]
+        fresh = self.estimate(name, Usage(inputs, outputs), service_tier=service_tier)
+        write = self.estimate(
+            name, Usage(inputs, outputs, cache_write_tokens=inputs), service_tier=service_tier
+        )
+        return None if fresh is None or write is None else max(fresh, write)
+
     def web_search_reserve(self, route: str, model: str, inputs: int, outputs: int) -> Decimal:
         """Estimate the extra cost of one allowed server search and its model input."""
         if route not in self.rate_data["web_search"]:
@@ -137,28 +254,47 @@ class ExpenseLedger:
             extra_outputs = outputs
         combined_inputs = inputs + extra_inputs
         # Account for long-context thresholds that the extra results could cross.
-        full = self.estimate(name, Usage(combined_inputs, outputs + extra_outputs,
-                                         cache_write_tokens=combined_inputs))
-        fresh = self.estimate(name, Usage(combined_inputs, outputs + extra_outputs))
-        # The ordinary quote already covers the higher of fresh and cache-write input.
-        baseline = self.estimate(name, Usage(inputs, outputs))
-        write = self.estimate(name, Usage(inputs, outputs, cache_write_tokens=inputs))
-        if full is None or fresh is None or baseline is None or write is None:
+        full = self.input_reserve(name, combined_inputs, outputs + extra_outputs)
+        baseline = self.input_reserve(name, inputs, outputs)
+        if full is None or baseline is None:
             raise ValueError(f"No verified search price for model {model}.")
         call_fee = Decimal(self.rate_data["web_search"][route]["per_call_usd"])
-        return call_fee + max(full, fresh) - max(baseline, write)
+        return call_fee + full - baseline
 
     def record(
         self, run_id: str, agent_id: str, reply: ModelReply, request_id: str | None = None
     ) -> dict[str, Any]:
-        for record in self.records():
-            if record["response_id"] == reply.id:
-                return record
+        with self._lock:
+            self._refresh()
+            route = (reply.raw_usage or {}).get("route")
+            routes = self._index.receipts.get((reply.id, False), {})
+            receipts = routes.get(route, {})
+            request = (run_id, request_id)
+            existing = receipts.get(request)
+            if existing is not None:
+                return deepcopy(existing)
+            # Older receipts can omit the provider. Reuse only a unique request match.
+            possible = routes.values() if route is None else (routes.get(None, {}),)
+            matches = [rows[request] for rows in possible if request in rows]
+            if len(matches) == 1:
+                return deepcopy(matches[0])
+            row = self._reply_record(run_id, agent_id, reply, request_id)
+            if receipts:
+                row["unpriced_reason"] = "provider response ID already used by another request"
+            elif any(possible):
+                row["unpriced_reason"] = "provider route is ambiguous for this response ID"
+            else:
+                self._price_reply(row, reply)
+            return self._append(row)
+
+    def _reply_record(
+        self, run_id: str, agent_id: str, reply: ModelReply, request_id: str | None
+    ) -> dict[str, Any]:
         usage = reply.usage
         raw = reply.raw_usage or {}
         model = raw.get("rate_model", reply.model)
         source = self.rate_data.get("model_sources", {}).get(model, self.rate_data)
-        row: dict[str, Any] = {
+        return {
             "response_id": reply.id,
             "recorded_at": datetime.now(UTC).isoformat(),
             "request_id": request_id,
@@ -182,6 +318,11 @@ class ExpenseLedger:
             "cost_usd": None,
             "unpriced_reason": None,
         }
+
+    def _price_reply(self, row: dict[str, Any], reply: ModelReply) -> None:
+        usage = reply.usage
+        raw = reply.raw_usage or {}
+        model = raw.get("rate_model", reply.model)
         rate_date = row["recorded_at"][:10]
         rates = self.model_rates(model, rate_date)
         if row["route"] == "openrouter":
@@ -236,8 +377,6 @@ class ExpenseLedger:
             row["cost_usd"] = (
                 str(cost.quantize(Decimal("0.0000000001"))) if cost is not None else None
             )
-        append_record(self.path, row)
-        return row
 
     def record_unknown(
         self,
@@ -252,9 +391,6 @@ class ExpenseLedger:
         route: str | None = None,
     ) -> dict[str, Any]:
         response_id = f"attempt:{attempt_id}"
-        for record in self.records():
-            if record["response_id"] == response_id:
-                return record
         row: dict[str, Any] = {
             "response_id": response_id,
             "recorded_at": datetime.now(UTC).isoformat(),
@@ -277,8 +413,13 @@ class ExpenseLedger:
             "cost_usd": None,
             "unpriced_reason": f"unknown provider outcome: {reason}",
         }
-        append_record(self.path, row)
-        return row
+        with self._lock:
+            self._refresh()
+            routes = self._index.receipts.get((response_id, True), {})
+            existing = routes.get(route, {}).get((run_id, request_id))
+            if existing is not None:
+                return deepcopy(existing)
+            return self._append(row)
 
     @staticmethod
     def _tier_multiplier(tier: str) -> Decimal | None:
@@ -298,25 +439,17 @@ class ExpenseLedger:
         )
 
     def summary(self, agent_id: str | None = None, run_id: str | None = None) -> dict[str, Any]:
-        rows = [
-            row
-            for row in self.records()
-            if (agent_id is None or row["agent_id"] == agent_id)
-            and (run_id is None or row["run_id"] == run_id)
-        ]
-        known = [Decimal(row["cost_usd"]) for row in rows if row["cost_usd"] is not None]
-        unknown = sum(row["cost_usd"] is None for row in rows)
-        result: dict[str, Any] = {
-            "calls": len(rows),
-            "input_tokens": sum(row["input_tokens"] or 0 for row in rows),
-            "cached_input_tokens": sum(row["cached_input_tokens"] or 0 for row in rows),
-            "cache_write_tokens": sum(row["cache_write_tokens"] or 0 for row in rows),
-            "output_tokens": sum(row["output_tokens"] or 0 for row in rows),
-            "priced_calls": len(known),
-            "unpriced_calls": unknown,
-            "total_usd": str(sum(known, Decimal("0"))),
-            "complete_cost_usd": None if unknown else str(sum(known, Decimal("0"))),
-        }
+        with self._lock:
+            self._refresh()
+            totals = self._index.totals.get((agent_id, run_id)) or _Totals()
+            result: dict[str, Any] = {
+                "calls": totals.calls,
+                **totals.tokens,
+                "priced_calls": totals.calls - totals.unpriced,
+                "unpriced_calls": totals.unpriced,
+                "total_usd": str(totals.cost),
+                "complete_cost_usd": None if totals.unpriced else str(totals.cost),
+            }
         if agent_id is not None:
             result["agent_id"] = agent_id
         if run_id is not None:

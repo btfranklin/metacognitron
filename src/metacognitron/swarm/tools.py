@@ -5,14 +5,63 @@ import difflib
 import json
 import os
 import signal
+import stat
+from collections.abc import Iterator
+from itertools import islice
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, TextIO
 
 from metacognitron.core.provider import ToolRejectedError, ToolSet
 from metacognitron.core.store import RunStore
 
 MAX_FILE_BYTES = 2_000_000
 MAX_COMMAND_BYTES = 4_000_000
+FILE_LIST_LIMIT = 4000
+SEARCH_MATCH_LIMIT = 200
+FILE_LIST_LIMIT_NOTICE = "[File list limit reached. Use a narrower glob.]"
+_SEARCH_CHUNK_SIZE = 65536
+_LINE_EXCERPT_LIMIT = 1600
+
+
+def _open_regular_file(name: str, flags: int) -> int:
+    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("Use a regular file path.")
+    except (OSError, ValueError):
+        os.close(fd)
+        raise
+    return fd
+
+
+def _matching_lines(stream: TextIO, pattern: str) -> Iterator[tuple[int, str]]:
+    number = 0
+    while chunk := stream.readline(_SEARCH_CHUNK_SIZE):
+        number += 1
+        length = 0
+        excerpt = None
+        overlap = ""
+        while chunk:
+            if "\0" in chunk:
+                raise ValueError("The file contains binary data.")
+            segment = chunk.removesuffix("\n")
+            length += len(segment)
+            if excerpt is None:
+                sample = overlap + segment
+                offset = sample.find(pattern)
+                if offset >= 0:
+                    context = max(0, (_LINE_EXCERPT_LIMIT - len(pattern)) // 2)
+                    start = max(0, offset - context) if len(sample) > _LINE_EXCERPT_LIMIT else 0
+                    excerpt = sample[start : start + _LINE_EXCERPT_LIMIT]
+                elif len(pattern) > 1:
+                    overlap = sample[-(len(pattern) - 1) :]
+            if chunk.endswith("\n"):
+                break
+            chunk = stream.readline(_SEARCH_CHUNK_SIZE)
+        if excerpt is not None:
+            if length > _LINE_EXCERPT_LIMIT:
+                excerpt += " [Line excerpt truncated.]"
+            yield number, excerpt
 
 
 def definition(name: str, description: str, properties: dict[str, Any]) -> dict[str, Any]:
@@ -106,7 +155,11 @@ class TeamTools:
     async def execute(self, name: str, arguments: dict[str, Any], call_id: str) -> object:
         signal = self.swarm.pause_signals.get(self.agent_id)
         if signal:
-            await signal.wait()
+            engine = self.swarm.engines.get(self.agent_id)
+            if engine is None:
+                await signal.wait()
+            else:
+                await engine.wait_while_paused(signal)
         available = {tool["name"] for tool in self.definitions()}
         if name not in available:
             raise ToolRejectedError("This tool is not available with the current permissions.")
@@ -158,14 +211,18 @@ class TeamTools:
             target = arguments["agent_id"]
             if target == self.agent_id:
                 raise ValueError("An agent cannot wait for itself.")
-            self.swarm.get_agent(target)
+            before = self.swarm.get_agent(target)
             job = self.swarm.jobs.get(target)
             if job:
                 try:
                     await asyncio.wait_for(asyncio.shield(job), 20)
                 except TimeoutError:
                     pass
-            return json.dumps(self.swarm.get_agent(target))
+            after = self.swarm.get_agent(target)
+            if before["run_id"] != after["run_id"]:
+                saved = self.swarm.records.assignment(before["run_id"])
+                return json.dumps({**before, **saved})
+            return json.dumps(after)
         if name == "message_agent":
             self.swarm.send_peer_observation(
                 arguments["agent_id"], arguments["text"], sender=self.agent_id
@@ -282,32 +339,69 @@ class CodingTools(TeamTools):
         except IsADirectoryError as exc:
             raise ValueError("Use a file path instead of a directory path.") from exc
 
-    def _files(self, glob: str) -> list[str]:
-        root = self.swarm.settings.workspace
+    def _files(self, glob: str) -> tuple[list[str], bool]:
+        root = self.swarm.settings.workspace.resolve()
         items: list[str] = []
         for directory, dirs, files in os.walk(root, followlinks=False):
-            dirs[:] = [
-                d
-                for d in dirs
-                if d not in {".git", ".metacognitron", ".venv", "node_modules"}
-                and not (Path(directory) / d).is_symlink()
-            ]
-            for name in files:
-                relative = (Path(directory) / name).relative_to(root)
+            folder = Path(directory).relative_to(root)
+            allowed_dirs = []
+            for name in sorted(dirs):
                 try:
-                    self.path(str(relative))
-                except ValueError:
+                    self.path(str(folder / name))
+                except (ValueError, OSError):
                     continue
-                if not glob or relative.full_match(glob):
-                    items.append(str(relative))
-                if len(items) >= 4000:
-                    return sorted(items) + ["[File list limit reached. Use a narrower glob.]"]
-        return sorted(items)
+                allowed_dirs.append(name)
+            dirs[:] = allowed_dirs
+            for name in sorted(files):
+                relative = folder / name
+                if glob and not relative.full_match(glob):
+                    continue
+                try:
+                    if not self.path(str(relative)).is_file():
+                        continue
+                except (ValueError, OSError):
+                    continue
+                if len(items) == FILE_LIST_LIMIT:
+                    return sorted(items), True
+                items.append(str(relative))
+        return sorted(items), False
+
+    def _search_files(self, pattern: str, glob: str) -> str:
+        files, list_truncated = self._files(glob)
+        found: list[str] = []
+        skipped = 0
+        for name in files:
+            try:
+                path = self.path(name)
+                with open(path, encoding="utf-8", opener=_open_regular_file) as stream:
+                    matches = [
+                        f"{name}:{number}:{line}"
+                        for number, line in islice(
+                            _matching_lines(stream, pattern), SEARCH_MATCH_LIMIT + 1 - len(found)
+                        )
+                    ]
+            except (ValueError, OSError):
+                skipped += 1
+                continue
+            found.extend(matches)
+            if len(found) > SEARCH_MATCH_LIMIT:
+                break
+        lines = found[:SEARCH_MATCH_LIMIT] or ["No matches."]
+        if len(found) > SEARCH_MATCH_LIMIT:
+            lines.append("[Match limit reached. Use a narrower search.]")
+        if list_truncated:
+            lines.append(FILE_LIST_LIMIT_NOTICE)
+        if skipped:
+            lines.append(f"[Skipped {skipped} files that could not be read as UTF-8 text.]")
+        return "\n".join(lines)
 
     async def _execute(self, name: str, arguments: dict[str, Any], call_id: str) -> str:
         if name == "list_files":
+            files, truncated = await asyncio.to_thread(self._files, str(arguments["glob"]))
             self.event("workspace.read", "Listed workspace files")
-            return "\n".join(self._files(str(arguments["glob"]))) or "No files matched."
+            if truncated:
+                files.append(FILE_LIST_LIMIT_NOTICE)
+            return "\n".join(files) or "No files matched."
         if name == "read_file":
             path = self.path(arguments["path"])
             start, count = int(arguments["start_line"]), int(arguments["line_count"])
@@ -324,21 +418,9 @@ class CodingTools(TeamTools):
             pattern = str(arguments["pattern"])
             if not pattern:
                 raise ValueError("The search pattern must not be empty.")
-            found: list[str] = []
-            for name_ in self._files(str(arguments["glob"])):
-                try:
-                    text = self._read(self.path(name_))
-                except ValueError, UnicodeError, OSError:
-                    continue
-                for number, line in enumerate(text.splitlines(), 1):
-                    if pattern in line:
-                        found.append(f"{name_}:{number}:{line[:1600]}")
-                        if len(found) >= 200:
-                            break
-                if len(found) >= 200:
-                    break
+            result = await asyncio.to_thread(self._search_files, pattern, str(arguments["glob"]))
             self.event("workspace.read", f"Searched for {pattern[:80]}")
-            return "\n".join(found) or "No matches."
+            return result
         if name in {"write_file", "replace_text", "apply_patch"}:
             async with self.swarm.workspace_lock:
                 self._check_instructions()

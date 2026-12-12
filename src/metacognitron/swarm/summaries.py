@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+from collections.abc import Callable
 from dataclasses import replace
 from decimal import Decimal
 from importlib.resources import files
@@ -133,7 +134,9 @@ def _events(swarm: Swarm, item: dict[str, Any]) -> list[dict[str, Any]]:
     return selected
 
 
-def install_summaries(app: FastAPI, swarm: Swarm) -> None:
+def install_summaries(
+    app: FastAPI, swarm: Swarm
+) -> Callable[[dict[str, Any], int | None], dict[str, Any]]:
     ledger = ExpenseLedger(swarm.settings.state_dir / "summary-expenses.jsonl")
     busy: set[str] = set()
     path = "/api/missions/{mission_id}/summary"
@@ -146,13 +149,16 @@ def install_summaries(app: FastAPI, swarm: Swarm) -> None:
         # A restart can leave a reservation without a receipt. Do not retry it.
         pending = state.get("pending")
         if pending and mid not in busy:
-            if not any(row["request_id"] == pending for row in ledger.records()):
+            recovered = ledger.record_for_request(mid, pending) is None
+            if recovered:
                 ledger.record_unknown(
                     mid, "workbench", pending, state["model"], "Interrupted summary",
                     pending, kind="summary", route=state["route"],
                 )
             del state["pending"]
             save(mid, state)
+            if recovered:
+                swarm.publish_summary_expenses()
         return state
 
     def view(mid: str, state: dict[str, Any], latest: int, notice: str | None = None):
@@ -244,6 +250,7 @@ def install_summaries(app: FastAPI, swarm: Swarm) -> None:
         busy.add(mid)
         recorded = False
         try:
+            swarm.publish_summary_expenses()
             async with asyncio.timeout(25):
                 reply = await provider.dispatch(request, attempt, ledger)
             reply = replace(reply, raw_usage={**(reply.raw_usage or {}), "kind": "summary"})
@@ -275,16 +282,22 @@ def install_summaries(app: FastAPI, swarm: Swarm) -> None:
                     save(mid, state)
             finally:
                 busy.discard(mid)
+                swarm.publish_summary_expenses()
         return await get(mid)
 
-    @app.get("/api/summary-expenses")
-    async def expenses():
+    def summary_expenses(agents: dict[str, Any], limit: int | None) -> dict[str, Any]:
         # Include interrupted requests even if the user opens Expenses first.
         for key in swarm.records.setting_keys("summary:"):
             load(key.removeprefix("summary:"))
         summary = ledger.summary()
-        agents = swarm.ledger.summary()
         combined = None
         if not (busy or summary["unpriced_calls"] or agents["unpriced_calls"]):
             combined = str(Decimal(summary["total_usd"]) + Decimal(agents["total_usd"]))
-        return {"summary": summary, "records": ledger.records(), "combined_usd": combined}
+        records = ledger.records() if limit is None else ledger.recent_records(limit)
+        return {"summary": summary, "records": records, "combined_usd": combined}
+
+    @app.get("/api/summary-expenses")
+    async def expenses():
+        return summary_expenses(swarm.ledger.summary(), None)
+
+    return summary_expenses

@@ -48,6 +48,7 @@ async def test_provider_reconstructs_history_without_hidden_conversation():
     assert seen[0]["store"] is False and seen[0]["truncation"] == "disabled"
     assert "previous_response_id" not in seen[0] and "conversation" not in seen[0]
     assert reply.usage.cached_input_tokens == 80
+    assert reply.raw_usage["route"] == "openai"
     assert reply.raw_usage["input_tokens_details"]["cached_tokens"] == 80
     assert reply.calls[0].arguments == {"path": "a.py"}
     assert reply.output[0]["encrypted_content"] == "opaque"
@@ -125,6 +126,7 @@ async def test_openai_hosted_search_is_bounded_and_exposes_only_provider_evidenc
         incomplete = await provider.complete(request)
 
     assert reply.calls == []
+    assert reply.raw_usage["route"] == "openai"
     assert reply.raw_usage["web_search_calls"] == 1
     assert reply.web_search[0]["sources"] == action["sources"]
     normalized = reply.web_search[0]["citations"][0]

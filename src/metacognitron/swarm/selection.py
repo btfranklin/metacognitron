@@ -2,12 +2,14 @@
 
 import asyncio
 import json
-from dataclasses import asdict, dataclass, replace
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from decimal import Decimal
 from importlib.resources import files
 from time import monotonic
 from typing import Any
 
-from metacognitron.core import Engine, ModelReply, Usage
+from metacognitron.core import Engine, ModelReply, ModelRequest, RunLimitError, Usage
 
 from .budget import BudgetedProvider
 from .routing import ModelRoutes
@@ -220,61 +222,50 @@ def selection_reply_event(request_id: str, reply: ModelReply) -> dict[str, Any]:
 
 
 async def select_worker(
-    routes: ModelRoutes, engine: Engine, task: str, request_id: str, team: dict[str, Any]
+    routes: ModelRoutes,
+    engine: Engine,
+    task: str,
+    request_id: str,
+    first_request: Callable[[str], ModelRequest],
 ) -> str:
     """Select once for this delegation and charge the coordinator for selection."""
     store = engine.store
-    events = [
-        event for event in store.events() if event["payload"].get("request_id") == request_id
-    ]
+    events = [event for event in store.events() if event["payload"].get("request_id") == request_id]
     for event in events:
         if event["kind"] == "worker_model_selected":
             return str(event["payload"]["model"])
-    saved = next(
-        (event["payload"] for event in events if event["kind"] == "selection_reply"), None
-    )
+    saved = next((event["payload"] for event in events if event["kind"] == "selection_reply"), None)
     if saved is None and any(event["kind"] == "selection_request" for event in events):
         raise ValueError("The previous selection outcome is unknown. Inspect the expense log.")
 
     budget = engine.provider
     if not isinstance(budget, BudgetedProvider):
         raise ValueError("Worker selection requires a team budget.")
-    prompts = files("metacognitron.swarm").joinpath("prompts")
-    preview = replace(
-        engine._model_request(),
-        input=[
-            {
-                "role": "user",
-                "content": json.dumps(
-                    {
-                        "task": engine.context.task,
-                        "assignment": task,
-                        "constraints": engine.context.constraints,
-                        "team": team,
-                        "delegation_rules": prompts.joinpath("delegated-agent.md").read_text(),
-                    }
-                ),
-            }
-        ],
-    )
-    outputs = engine.limits.output_tokens
-    inputs = engine.request_token_estimate(preview) - outputs
-    quotes = {}
+    quotes: dict[str, Decimal] = {}
+    reservations: dict[str, Decimal] = {}
+    estimates: dict[str, int] = {}
     available = min(engine.limits.max_cost_usd, budget.swarm_budget())
     for model in routes.candidates:
-        context_limit = routes.catalog[model].context_tokens
         if not routes.route(model):
-            continue
-        if inputs + outputs > min(context_limit, engine.limits.context_tokens):
             continue
         search_route = routes.search_route(model)
         if engine.web_search and search_route is None:
             continue
+        try:
+            preview = first_request(model)
+            reserve, _ = budget.reservation(preview)
+        except RunLimitError:
+            continue
+        if reserve > available:
+            continue
+        outputs = preview.max_output_tokens
+        inputs = engine.request_token_estimate(preview) - outputs
         price = routes.quote(model, engine.ledger, inputs, outputs)
-        if engine.web_search and engine.limits.max_calls == 1 and search_route is not None:
+        if preview.web_search and search_route is not None:
             price += engine.ledger.web_search_reserve(search_route, model, inputs, outputs)
-        if price <= available:
-            quotes[model] = price
+        estimates[model] = inputs
+        reservations[model] = reserve
+        quotes[model] = price
     if not quotes:
         if engine.web_search:
             raise ValueError("No worker model meets the hosted search and run limits.")
@@ -289,12 +280,12 @@ async def select_worker(
             routes, task, {model: routes.catalog[model].use_when for model in quotes}
         )
         bound = len(json.dumps(request.body, ensure_ascii=False).encode()) + 512
-        reserve = engine.ledger.estimate(
+        selector_reserve = engine.ledger.estimate(
             request.rate_model, Usage(bound, request.output_tokens, cache_write_tokens=bound)
         )
-        if reserve is None:
+        if selector_reserve is None:
             raise ValueError("The selector has no verified price.")
-        async with budget.reserve(reserve):
+        async with budget.reserve(selector_reserve):
             store.append(
                 "selection_request",
                 {
@@ -331,15 +322,12 @@ async def select_worker(
         raise ValueError("The selector found no suitable model for this assignment.")
     available = min(engine.limits.max_cost_usd, budget.swarm_budget())
     shortlist = [
-        model for model in quotes if model in raw["shortlist"] and quotes[model] <= available
+        model for model in quotes if model in raw["shortlist"] and reservations[model] <= available
     ]
     if not shortlist:
         raise ValueError("No shortlisted model meets the assignment and remaining budget.")
     model = min(shortlist, key=quotes.__getitem__)
-    charge = next(
-        (row["cost_usd"] for row in engine.ledger.records() if row["request_id"] == request_id),
-        "0",
-    )
+    charge = engine.ledger.record_for_request(engine.run_id, request_id)
     store.append(
         "worker_model_selected",
         {
@@ -347,10 +335,10 @@ async def select_worker(
             "model": model,
             "shortlist": raw["shortlist"],
             "eligible": list(quotes),
-            "estimated_input_tokens": inputs,
-            "output_allowance": outputs,
+            "estimated_input_tokens": estimates[model],
+            "output_allowance": engine.limits.output_tokens,
             "estimated_costs_usd": {key: str(value) for key, value in quotes.items()},
-            "selector_cost_usd": charge,
+            "selector_cost_usd": charge["cost_usd"] if charge else "0",
             "elapsed_seconds": raw["elapsed_seconds"],
         },
     )

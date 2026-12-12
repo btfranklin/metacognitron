@@ -19,11 +19,16 @@ export interface SwarmState {
   task_options?: TaskOptions;
   workspace: string; model: string; routing_policy: string; provider_ready: boolean; allow_shell: boolean;
   agents: Agent[]; shared: SharedEntry[]; expenses: ExpenseSummary; events: SwarmEvent[];
+  summary_expense_revision: number;
   limits: { max_agents: number; swarm_budget_usd: string };
 }
 export interface AgentContext { protected: string; working: string; revision: number; artifacts: string[] }
 export interface ExpenseRecord { [key: string]: unknown }
 export interface ExpensesResponse { summary: ExpenseSummary; records: ExpenseRecord[] }
+export interface ExpenseSnapshot extends ExpensesResponse {
+  summary_expenses: ExpensesResponse;
+  combined_usd: string | null;
+}
 
 export interface Mission {
   id: string;

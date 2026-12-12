@@ -14,7 +14,7 @@ import './mission.css';
 import { displayModel } from './agent-appearance';
 import { publishedNote } from './shared-shelves';
 import type { MutationRecord, Resolution } from './mutations';
-import type { Agent, AgentContext, AgentStatus, ExpensesResponse, SharedEntry, SwarmEvent, SwarmState } from './types';
+import type { Agent, AgentContext, AgentStatus, ExpenseSnapshot, SharedEntry, SwarmEvent, SwarmState } from './types';
 
 const statusColor: Record<AgentStatus, string> = {
   idle: 'var(--color-faint)', thinking: 'var(--color-accent)', reading: 'var(--color-cyan)', writing: 'var(--color-green)',
@@ -45,7 +45,6 @@ let missionId = localStorage.getItem('metacognitron.mission') ?? '';
 let timeline: SwarmEvent[] = [];
 let names = new Map<string,string>();
 let boardRuns = new Set<string>();
-let summaryCosts: (ExpensesResponse & {combined_usd:string|null}) | undefined;
 const history = new History(api);
 const summaries = new Summaries(render);
 function mission() { return state?.missions?.find(m => m.id === missionId); }
@@ -54,7 +53,9 @@ let currentTab = 'agent';
 let selectedNoteKey: string | undefined;
 let inspectorPreference: boolean | undefined;
 const contextCache = new Map<string, { runId: Agent["run_id"]; context: AgentContext }>();
-let expensesCache: ExpensesResponse | null = null;
+const expenseRecordLimit = 12;
+let expensesCache: ExpenseSnapshot | null = null;
+let expenseRequest = 0;
 let eventSource: EventSource | null = null;
 let lastEventId = 0;
 let scene: SwarmScene;
@@ -87,11 +88,14 @@ function syncInspector(): void {
 function selectedAgent(): Agent | null {
   return state?.agents.find((agent) => agent.id === selectedId) ?? null;
 }
-function showError(message: string): void {
+let stateError = false;
+function showError(message: string, fromState = false): void {
+  stateError = fromState;
   $('#error-text').textContent = message;
   $('#error-banner').dataset.visible = 'true';
 }
 function clearError(): void {
+  stateError = false;
   $('#error-text').textContent = '';
   $('#error-banner').dataset.visible = 'false';
 }
@@ -99,6 +103,9 @@ function syncConnection(): void {
   const open = eventSource?.readyState === EventSource.OPEN;
   $('#connection-text').textContent = open ? 'Live' : state ? 'Reconnecting' : 'API offline';
   $('#connection').dataset.ready = String(open);
+}
+class ApiError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
 }
 async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const mutating = (init.method ?? 'GET').toUpperCase() === 'POST';
@@ -133,7 +140,7 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (record) mutations.confirm(record.id);
   if (!response.ok) {
     const detail = body && typeof body === 'object' && 'detail' in body ? String(body.detail) : '';
-    throw new Error(detail || `${response.status} ${response.statusText}`);
+    throw new ApiError(response.status, detail || `${response.status} ${response.statusText}`);
   }
   return body as T;
 }
@@ -142,7 +149,13 @@ function acceptSnapshot(next: SwarmState): boolean {
   const latest = next.events.reduce((last, event) => Math.max(last, event.id), 0);
   if (latest < lastEventId) return false;
   lastEventId = latest;
+  const previous = state?.expenses;
+  const expensesChanged = previous?.calls !== next.expenses.calls
+    || previous?.unpriced_calls !== next.expenses.unpriced_calls
+    || previous?.total_usd !== next.expenses.total_usd
+    || state?.summary_expense_revision !== next.summary_expense_revision;
   state = next;
+  if (currentTab === 'costs' && expensesChanged) void loadExpenses();
   return true;
 }
 
@@ -150,11 +163,10 @@ async function loadState(): Promise<void> {
   try {
     const next = await api<SwarmState>('/api/state');
     if (!acceptSnapshot(next)) return;
-    clearError();
-    if (currentTab === 'costs' && !expensesCache) void loadExpenses();
+    if (stateError) clearError();
     render();
   } catch (error) {
-    showError(`Cannot load swarm: ${error instanceof Error ? error.message : String(error)}`);
+    showError(`Cannot load swarm: ${error instanceof Error ? error.message : String(error)}`, true);
     syncConnection();
     render();
   }
@@ -162,14 +174,17 @@ async function loadState(): Promise<void> {
 function connectEvents(): void {
   eventSource?.close();
   eventSource = new EventSource('/api/events');
-  eventSource.addEventListener('open', syncConnection);
+  eventSource.addEventListener('open', () => {
+    syncConnection();
+    if (currentTab === 'costs') void loadExpenses();
+  });
   eventSource.addEventListener('error', syncConnection);
   eventSource.addEventListener('state', (raw) => {
     try {
       if (!acceptSnapshot(JSON.parse((raw as MessageEvent<string>).data))) return;
-      clearError();
+      if (stateError) clearError();
       render();
-    } catch { showError('The server sent an invalid state update.'); }
+    } catch { showError('The server sent an invalid state update.', true); }
   });
   eventSource.addEventListener('activity', (raw) => {
     try {
@@ -385,6 +400,7 @@ function renderAgent(agent: Agent): string {
   const cached = contextCache.get(agent.id);
   const context = cached?.runId === agent.run_id ? cached?.context : undefined;
   const agentId = escapeHtml(agent.id);
+  const runId = escapeHtml(agent.run_id);
   const name = escapeHtml(agent.name);
   const color = statusColor[agent.status];
   const canPause = ['thinking', 'reading', 'writing', 'running', 'editing_context', 'sharing'].includes(agent.status);
@@ -425,8 +441,8 @@ function renderAgent(agent: Agent): string {
     </div>
     <section class="brief"><div class="now"><h3>${heading}</h3>
       ${canPause || canResume ? `<button class="instrument" data-control="${canPause?'pause':'resume'}"
-        data-focus-key="pause-resume" data-agent-id="${agentId}" aria-label="${canPause?'Pause':'Resume'} ${name}">${icon(canPause?'pause':'play')}</button>` : ''}
-      ${canCancel ? `<button class="instrument" data-control="cancel" data-focus-key="cancel" data-agent-id="${agentId}" aria-label="Cancel ${name}">${icon('stop')}</button>` : ''}</div>
+        data-focus-key="pause-resume" data-agent-id="${agentId}" data-run-id="${runId}" aria-label="${canPause?'Pause':'Resume'} ${name}">${icon(canPause?'pause':'play')}</button>` : ''}
+      ${canCancel ? `<button class="instrument" data-control="cancel" data-focus-key="cancel" data-agent-id="${agentId}" data-run-id="${runId}" aria-label="Cancel ${name}">${icon('stop')}</button>` : ''}</div>
       <p class="now-text">${escapeHtml(now)} ${canPause && update?citations(update):''}</p>
       ${canPause && agent.task ? `<p class="assignment">${escapeHtml(short(agent.task,125))}</p>`:''}
     </section>
@@ -503,24 +519,25 @@ function renderSharedEntry(entry: SharedEntry): string {
     </div>
     <div class="shared-text">${escapeHtml(entry.text)}</div>
     <div class="shared-actions">
-      <button class="button secondary small" data-action="edit-shared" data-key="${key}">${icon('edit')} Edit</button>
+      <button class="button secondary small" data-action="edit-shared" data-key="${escapeHtml(encodeURIComponent(entry.key))}">${icon('edit')} Edit</button>
     </div>
   </article>`;
 }
 function renderCosts(): string {
-  const summary = state?.expenses;
+  const summary = expensesCache?.summary;
   const records = expensesCache?.records ?? [];
+  const summaryCosts = expensesCache?.summary_expenses;
   const budget = Number(state?.limits.swarm_budget_usd);
   const spent = Number(summary?.total_usd);
   const ratio = Number.isFinite(budget) && budget > 0 && Number.isFinite(spent) ? Math.min(100, spent / budget * 100) : 0;
-  return `<div class="cost-total">${summaryCosts ? summaryCosts.combined_usd===null?'Unknown total':money(summaryCosts.combined_usd) : money(summary?.total_usd)}</div>
-    ${summaryCosts?`<div class="cost-row"><span>Summaries</span><span>${money(summaryCosts.summary.total_usd)} · ${summaryCosts.summary.calls} calls</span></div>
+  return `<div class="cost-total">${expensesCache?.combined_usd === null ? 'Unknown total' : money(expensesCache?.combined_usd)}</div>
+    ${summaryCosts?`<div class="cost-row"><span>Summaries</span><span>${money(summaryCosts.summary.total_usd)} · ${summaryCosts.summary.calls} calls${summaryCosts.summary.unpriced_calls ? ` · ${summaryCosts.summary.unpriced_calls} unpriced` : ''}</span></div>
     <details class="inspect-fold"><summary>Summary charges</summary>${summaryCosts.records.map(renderExpenseRecord).join('') || 'None'}</details>`:''}
     <h3>Agents</h3><div class="cost-note">${summary?.calls ?? 0} calls${summary?.unpriced_calls ? ` · ${summary.unpriced_calls} unpriced` : ''}</div>
     <div class="budget-line"><span>Budget</span><span>${money(summary?.total_usd)} / ${money(state?.limits.swarm_budget_usd)}</span></div><div class="budget-track" aria-label="Budget used"><div class="budget-fill" style="width:${ratio}%"></div></div>
     <div class="cost-row"><span>Input tokens</span><span>${summary?.input_tokens.toLocaleString() ?? '—'}</span></div><div class="cost-row"><span>Cached input</span><span>${summary?.cached_input_tokens.toLocaleString() ?? '—'}</span></div><div class="cost-row"><span>Output tokens</span><span>${summary?.output_tokens.toLocaleString() ?? '—'}</span></div>
-    <div class="control-row" style="margin-top:14px"><a class="button secondary small" href="/api/expenses.csv" download aria-label="Download expenses CSV">CSV</a><button class="button secondary small" data-action="refresh-costs">${expensesCache ? 'Refresh' : 'Load calls'}</button></div>
-    ${expensesCache ? (records.length ? `<details class="inspect-fold"><summary>Calls · ${records.length}</summary><div class="inspect-content record-list">${records.slice(-12).reverse().map((record) => renderExpenseRecord(record)).join('')}</div></details>` : '<div class="data-block empty">No records</div>') : ''}`;
+    <div class="control-row" style="margin-top:14px"><a class="button secondary small" href="/api/expenses.csv" download aria-label="Download expenses CSV">CSV</a><button class="button secondary small" data-action="refresh-costs" data-focus-key="refresh-costs">${expensesCache ? 'Refresh' : 'Load calls'}</button></div>
+    ${expensesCache ? (records.length ? `<details class="inspect-fold"><summary>Calls · ${summary?.calls ?? 0}</summary><div class="inspect-content record-list">${[...records].reverse().map((record) => renderExpenseRecord(record)).join('')}</div></details>` : '<div class="data-block empty">No records</div>') : ''}`;
 }
 function renderExpenseRecord(record: Record<string, unknown>): string {
   const owner = state?.agents.find((agent) => agent.id === record.agent_id);
@@ -552,14 +569,16 @@ async function loadContext(agentId: string): Promise<void> {
   }
 }
 async function loadExpenses(): Promise<void> {
+  const request = ++expenseRequest;
   try {
-    [expensesCache,summaryCosts] = await Promise.all([
-      api<ExpensesResponse>('/api/expenses'),
-      api<ExpensesResponse & {combined_usd:string|null}>('/api/summary-expenses'),
-    ]);
+    const expenses = await api<ExpenseSnapshot>(`/api/expenses?limit=${expenseRecordLimit}`);
+    if (request !== expenseRequest) return;
+    expensesCache = expenses;
     if (currentTab === 'costs') renderInspector();
   } catch (error) {
-    showError(`Cannot load expense details: ${error instanceof Error ? error.message : String(error)}`);
+    if (request === expenseRequest && currentTab === 'costs') {
+      showError(`Cannot load expense details: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 }
 async function openOutcomes(): Promise<void> {
@@ -757,14 +776,26 @@ function openTask(agent?: Agent): void {
   updateSearch();
 }
 
+async function sendRunAction(
+  agentId: string, route: 'message' | 'control', runId: string | null, body: object,
+): Promise<void> {
+  try {
+    await api(`/api/agents/${encodeURIComponent(agentId)}/${route}`, {
+      method: 'POST',
+      body: JSON.stringify({ ...body, expected_run_id: runId }),
+    });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) await loadState();
+    throw error;
+  }
+  await loadState();
+}
+
 function openMessage(agent: Agent): void {
+  const runId = agent.run_id ?? null;
   const fields = textField('text', 'Message', 'Add an instruction.', '', true, true);
   openDialog(`Message · ${agent.name}`, '', fields, 'Send message', async (data) => {
-    await api(`/api/agents/${encodeURIComponent(agent.id)}/message`, {
-      method: 'POST',
-      body: JSON.stringify({ text: String(data.get('text') ?? '').trim() }),
-    });
-    await loadState();
+    await sendRunAction(agent.id, 'message', runId, { text: String(data.get('text') ?? '').trim() });
   });
 }
 
@@ -772,13 +803,12 @@ function openSharedEditor(entry?: SharedEntry): void {
   const title = entry ? `Edit · ${entry.key}` : 'Add note';
   const submitLabel = entry ? 'Save changes' : 'Add note';
   const fields = `
-    ${textField('key', 'Key', 'e.g. decisions', entry?.key ?? '', false, true)}
-    ${textField('text', 'Shared note', 'Note text', entry?.text ?? '', true, true)}
-    ${entry ? `<input type="hidden" name="revision" value="${entry.revision}" />` : ''}`;
+    ${textField('key', 'Key', 'e.g. decisions', entry?.key ?? '', false, true, { readOnly: Boolean(entry) })}
+    ${textField('text', 'Shared note', 'Note text', entry?.text ?? '', true, true)}`;
   openDialog(title, '', fields, submitLabel, async (data) => {
-    const key = String(data.get('key') ?? '').trim();
+    const key = entry?.key ?? String(data.get('key') ?? '').trim();
     const text = String(data.get('text') ?? '').trim();
-    const revision = Number(data.get('revision') ?? 0);
+    const revision = entry?.revision ?? 0;
     await api('/api/shared', {
       method: 'POST',
       body: JSON.stringify({ key, text, revision }),
@@ -812,13 +842,11 @@ function openWorkspace(): void {
   });
 }
 
-async function controlAgent(agentId: string, action: 'pause' | 'resume' | 'cancel'): Promise<void> {
+async function controlAgent(
+  agentId: string, action: 'pause' | 'resume' | 'cancel', runId: string | null,
+): Promise<void> {
   try {
-    await api(`/api/agents/${encodeURIComponent(agentId)}/control`, {
-      method: 'POST',
-      body: JSON.stringify({ action }),
-    });
-    await loadState();
+    await sendRunAction(agentId, 'control', runId, { action });
   } catch (error) {
     showError(`Cannot ${action} agent: ${error instanceof Error ? error.message : String(error)}`);
     renderInspector();
@@ -844,7 +872,7 @@ root.addEventListener('click', (event) => {
     return;
   }
   if (target.dataset.control) {
-    void controlAgent(target.dataset.agentId!, target.dataset.control as 'pause' | 'resume' | 'cancel');
+    void controlAgent(target.dataset.agentId!, target.dataset.control as 'pause' | 'resume' | 'cancel', target.dataset.runId || null);
     return;
   }
   if (target.dataset.artifact) {
@@ -886,14 +914,13 @@ root.addEventListener('click', (event) => {
   else if (action === 'refresh-context' && agent) void loadContext(agent.id);
   else if (action === 'add-shared') openSharedEditor();
   else if (action === 'edit-shared') {
-    const entry = state?.shared.find((item) => item.key === target.dataset.key);
+    const key = decodeURIComponent(target.dataset.key ?? '');
+    const entry = state?.shared.find((item) => item.key === key);
     if (entry) openSharedEditor(entry);
   } else if (action === 'workspace') openWorkspace();
   else if (action === 'outcomes') void openOutcomes();
-  else if (action === 'refresh-costs') {
-    expensesCache = null;
-    void loadExpenses();
-  } else if (action === 'dismiss-error') clearError();
+  else if (action === 'refresh-costs') void loadExpenses();
+  else if (action === 'dismiss-error') clearError();
 });
 $('#dialog').addEventListener('click', (event) => { if (event.target === $('#dialog')) ($('#dialog') as HTMLDialogElement).close(); });
 $('#dialog').addEventListener('close', () => { $('#dialog-form').onsubmit = null; });

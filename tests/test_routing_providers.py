@@ -4,6 +4,7 @@ from dataclasses import replace
 import httpx
 import pytest
 
+from metacognitron.core import ExpenseLedger
 from metacognitron.core.models import ModelRequest, ToolCall, Usage
 from metacognitron.core.provider import ProviderError
 from metacognitron.core.providers.chat import ChatCompletionsProvider
@@ -80,6 +81,7 @@ async def test_gemini_replays_tool_thought_signature_with_tool_result():
     assert function["parameters"]["properties"] == {"text": {"type": "string", "nullable": True}}
     assert reply.calls == [ToolCall("call", "modify", {"text": None})]
     assert reply.usage == Usage(100, 20, 20)
+    assert reply.raw_usage["route"] == "google"
     resumed = json.loads(requests[1].content)
     assert resumed["messages"][-2]["tool_calls"] == calls
     assert resumed["messages"][-1] == {"role": "tool", "tool_call_id": "call", "content": "OK"}
@@ -91,7 +93,9 @@ async def test_gemini_replays_tool_thought_signature_with_tool_result():
     ("served_model", "status"),
     [("openai/gpt-6.2-sol", "completed"), ("unexpected/model", "unexpected_model")],
 )
-async def test_openrouter_sends_limits_and_keeps_served_model_and_cost(served_model, status):
+async def test_openrouter_sends_limits_and_keeps_served_model_and_cost(
+    served_model, status, tmp_path,
+):
     allowed = ("openai/gpt-6.2-sol", "google/gemini-4-hydrogen")
     prices = {"prompt": 1.75, "completion": 14.0}
     metadata = {"pipeline": [{"type": "jev-router"}]}
@@ -140,6 +144,9 @@ async def test_openrouter_sends_limits_and_keeps_served_model_and_cost(served_mo
     assert reply.raw_usage["cost"] == 0.001
     assert reply.raw_usage["provider"] == "Upstream"
     assert reply.raw_usage["openrouter_metadata"] == metadata
+    row = ExpenseLedger(tmp_path / "expenses.jsonl").record("run", "agent", reply, "request")
+    assert row["route"] == "openrouter"
+    assert row["cost_usd"] == "0.001"
 
 
 async def test_transport_does_not_expose_error_response_body():

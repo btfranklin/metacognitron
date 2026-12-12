@@ -104,8 +104,8 @@ async def test_context_trace_excludes_automatic_observations_and_preserves_full_
         (settings.workspace / "rules.txt").write_text(fact + "\n" + "x" * 2600)
         agent = swarm.create_agent("Vega", "Builder")["id"]
         result = await swarm.run_task(agent, "Check the rules")
-        assert result["status"] == "completed"
-        url = f"/api/missions/{result['run_id']}"
+        assert result.status == "completed"
+        url = f"/api/missions/{result.run_id}"
         await swarm.run_task(agent, "Start an unrelated task")
         async with client(app) as api:
             events = (await api.get(url + "/history")).json()["events"]
@@ -145,7 +145,9 @@ async def test_partial_records_keep_known_evidence_and_do_not_guess_relationship
     swarm = app.state.swarm
     try:
         agent = swarm.create_agent("Agent", "Editor")
-        agent.update(run_id="saved", task="Read a note", status="completed")
+        swarm._agent(agent["id"]).current.update(
+            run_id="saved", task="Read a note", status="completed"
+        )
         swarm.records.event({
             "kind": "agent.message", "time": "2026-01-02", "text": "Unscoped",
             "agent_id": agent["id"], "payload": {},

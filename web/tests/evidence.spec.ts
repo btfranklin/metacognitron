@@ -15,7 +15,7 @@ const state = {
   workspace: '/fixture', model: 'fixture', limits: { agent_budget_usd: '1' },
   agents: [{ id: 'agent', run_id: 'run', name: 'Atlas', role: 'Builder', status: 'reading',
     context_limit: 1000, context_tokens: 50, cost_usd: '0', calls: 1, messages: [] }],
-  shared: [] as SharedEntry[], expenses: {}, events: [] as SwarmEvent[],
+  shared: [] as SharedEntry[], expenses: {}, summary_expense_revision: 0, events: [] as SwarmEvent[],
 };
 
 async function openWorkbench(page: Page, withoutWebGL = false, snapshot = state, beforeSnapshot?: () => Promise<void>): Promise<void> {
@@ -29,7 +29,7 @@ async function openWorkbench(page: Page, withoutWebGL = false, snapshot = state,
     }
     Object.assign(window, { EventSource: EvidenceEvents });
   });
-  await page.route('http://workbench.test/**', async route => {
+  await page.route('https://workbench.test/**', async route => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/state') {
       await beforeSnapshot?.();
@@ -38,7 +38,7 @@ async function openWorkbench(page: Page, withoutWebGL = false, snapshot = state,
     if (path.startsWith('/api/')) return route.fallback();
     return route.fulfill({ path: join(dist, path === '/' ? 'index.html' : path) });
   });
-  await page.goto('http://workbench.test/');
+  await page.goto('https://workbench.test/');
   await expect(page.getByRole('button', { name: 'Evidence', exact: true })).toBeEnabled();
 }
 
@@ -642,4 +642,180 @@ test('a late page-load response cannot erase a newer live event', async ({page})
   });
   await emit(page,48,'model.request',{run_id:'run',model:'fixture'});
   await expect(page.locator('#inspector')).toContainText('Latest rule');
+});
+
+async function emitState(page: Page, snapshot: typeof state): Promise<void> {
+  await page.evaluate(data => {
+    (window as unknown as { fixtureStream: EventTarget }).fixtureStream.dispatchEvent(
+      new MessageEvent('state', { data: JSON.stringify(data) }),
+    );
+  }, snapshot);
+}
+
+test('a message dialog keeps its original run and reports a conflict after reuse', async ({ page }) => {
+  const snapshot = { ...state, agents: [{ ...state.agents[0] }] };
+  await openWorkbench(page, true, snapshot);
+  await page.route('**/api/agents/*/message', route => route.fulfill({
+    status: 409, json: { detail: 'The agent run changed. Open this action again.' },
+  }));
+  await page.getByRole('button', { name: 'Message', exact: true }).click();
+  const form = page.getByRole('dialog', { name: 'Message · Atlas' });
+  const message = form.getByLabel('Message', { exact: true });
+  await message.fill('Correct the first task.');
+  snapshot.agents[0] = { ...snapshot.agents[0], run_id: 'new-run' };
+  await emitState(page, snapshot);
+
+  const sent = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/message'));
+  const refreshed = page.waitForRequest(req => req.url().endsWith('/api/state'));
+  await form.getByRole('button', { name: 'Send message' }).click();
+  expect((await sent).postDataJSON()).toEqual({ text: 'Correct the first task.', expected_run_id: 'run' });
+  await refreshed;
+  await expect(form).toContainText('The agent run changed.');
+  await expect(message).toHaveValue('Correct the first task.');
+  expect(await page.evaluate(() => localStorage.getItem('metacognitron.unknown-actions'))).toBe('[]');
+});
+
+test('a control sends the rendered run and refreshes the view on a conflict', async ({ page }) => {
+  const snapshot = { ...state, agents: [{ ...state.agents[0] }] };
+  await openWorkbench(page, true, snapshot);
+  await page.route('**/api/agents/*/control', route => route.fulfill({
+    status: 409, json: { detail: 'The agent run changed. Open this action again.' },
+  }));
+  const pause = page.getByRole('button', { name: 'Pause Atlas' });
+  await expect(pause).toBeVisible();
+  snapshot.agents[0] = { ...snapshot.agents[0], run_id: 'new-run', status: 'paused' };
+
+  const sent = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/control'));
+  await pause.click();
+  expect((await sent).postDataJSON()).toEqual({ action: 'pause', expected_run_id: 'run' });
+  await expect(page.getByRole('button', { name: 'Resume Atlas' })).toBeVisible();
+  await expect(page.locator('#error-banner')).toContainText('The agent run changed.');
+});
+
+test('editing keeps the exact note key and creation trims a new key', async ({ page }) => {
+  const original = { key: ' findings ', text: 'Original note', owner: 'user', revision: 3 };
+  const snapshot = { ...state, shared: [original] };
+  await openWorkbench(page, true, snapshot);
+  await page.route('**/api/shared', async route => {
+    const body = route.request().postDataJSON();
+    const saved = { ...body, owner: 'user', revision: body.revision + 1 };
+    snapshot.shared = [...snapshot.shared.filter(entry => entry.key !== body.key), saved];
+    await route.fulfill({ json: saved });
+  });
+  await page.getByRole('button', { name: 'Team', exact: true }).click();
+  await page.getByRole('button', { name: 'Shared context' }).click();
+  await page.getByRole('button', { name: 'Edit' }).click();
+
+  const form = page.getByRole('dialog');
+  const key = form.getByLabel('Key', { exact: true });
+  await expect(key).toHaveValue(' findings ');
+  await expect(key).not.toBeEditable();
+  await form.getByLabel('Shared note', { exact: true }).fill('Edited note');
+  const edited = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/shared'));
+  await form.getByRole('button', { name: 'Save changes' }).click();
+  expect((await edited).postDataJSON()).toEqual({ key: ' findings ', text: 'Edited note', revision: 3 });
+  await expect(form).toBeHidden();
+  await expect(page.locator('.shared-item[aria-current=true]')).toContainText('Edited note');
+
+  await page.getByRole('button', { name: 'Add note' }).click();
+  await key.fill(' new-note ');
+  await form.getByLabel('Shared note', { exact: true }).fill('New note');
+  const added = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/shared'));
+  await form.getByRole('button', { name: 'Add note' }).click();
+  expect((await added).postDataJSON()).toEqual({ key: 'new-note', text: 'New note', revision: 0 });
+});
+
+test('open expenses replace totals and records together and discard an older response', async ({ page }) => {
+  const summary = (total_usd: string, calls: number, unpriced_calls = 0) => ({
+    total_usd, calls, unpriced_calls, input_tokens: 7, cached_input_tokens: 3, output_tokens: 2,
+  });
+  const initial = {
+    summary: summary('0.02', 1),
+    records: [{ agent_name: 'First call', cost_usd: '0.02' }],
+    summary_expenses: { summary: summary('0.01', 1), records: [{ model: 'First summary', cost_usd: '0.01' }] },
+    combined_usd: '0.03',
+  };
+  const later = {
+    summary: summary('0.12', 2),
+    records: [...initial.records, { agent_name: 'New call', cost_usd: '0.10' }],
+    summary_expenses: {
+      summary: summary('0.01', 2, 1),
+      records: [...initial.summary_expenses.records, { model: 'New summary', cost_usd: null }],
+    },
+    combined_usd: null,
+  };
+  const snapshot = { ...state, limits: { ...state.limits, swarm_budget_usd: '1' }, expenses: initial.summary };
+  await openWorkbench(page, true, snapshot);
+  let shown = initial as typeof initial | typeof later;
+  let delay: Promise<void> | undefined;
+  const captured = Promise.withResolvers<void>();
+  const requests: URL[] = [];
+  await page.route(/\/api\/expenses(?:\?|$)/, async route => {
+    requests.push(new URL(route.request().url()));
+    const atRequest = shown;
+    const blocked = delay;
+    if (blocked) captured.resolve();
+    await blocked;
+    await route.fulfill({ json: atRequest });
+  });
+  await page.route('**/api/summary-expenses', route => route.fulfill({
+    json: { ...initial.summary_expenses, combined_usd: initial.combined_usd },
+  }));
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('button', { name: 'Expenses' }).click();
+  const panel = page.locator('#inspector');
+  await expect(panel.locator('.cost-total')).toHaveText('$0.030000');
+  await panel.getByText('Calls · 1', { exact: true }).click();
+  await expect(panel.getByText('First call')).toBeVisible();
+  await emitState(page, { ...snapshot, workspace: '/unrelated-change' });
+  await expect(page.locator('#footer-workspace')).toHaveText('/unrelated-change');
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  expect(requests).toHaveLength(1);
+
+  const old = Promise.withResolvers<void>();
+  delay = old.promise;
+  const oldRequest = page.waitForRequest(req => new URL(req.url()).pathname === '/api/expenses');
+  await panel.getByRole('button', { name: 'Refresh' }).click();
+  const pending = await oldRequest;
+  await captured.promise;
+  delay = undefined;
+  shown = later;
+  snapshot.expenses = later.summary;
+  await emitState(page, snapshot);
+  await expect(panel.locator('.cost-total')).toHaveText('Unknown total');
+  await expect(panel.getByText('New call')).toBeVisible();
+  await expect(panel.getByText('Calls · 2', { exact: true })).toBeVisible();
+  await panel.getByText('Summary charges', { exact: true }).click();
+  await expect(panel.getByText('New summary', { exact: true }).first()).toBeVisible();
+  await expect(panel.getByText('Unknown price')).toBeVisible();
+
+  old.resolve();
+  await (await pending.response())?.finished();
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(panel.locator('.cost-total')).toHaveText('Unknown total');
+  await expect(panel.getByText('New call')).toBeVisible();
+
+  shown = {
+    ...later,
+    summary_expenses: {
+      summary: summary('0.05', 3, 1),
+      records: [...later.summary_expenses.records, { model: 'Summary-only update', cost_usd: '0.04' }],
+    },
+  };
+  await emitState(page, { ...snapshot, summary_expense_revision: 1 });
+  await expect(panel.getByText('Summary-only update', { exact: true }).first()).toBeVisible();
+  await expect(panel.locator('.cost-total')).toHaveText('Unknown total');
+
+  shown = {
+    ...shown,
+    summary_expenses: {
+      summary: summary('0.08', 4, 1),
+      records: [...shown.summary_expenses.records, { model: 'Charged before reconnect', cost_usd: '0.03' }],
+    },
+  };
+  await page.evaluate(() => {
+    (window as unknown as { fixtureStream: EventTarget }).fixtureStream.dispatchEvent(new Event('open'));
+  });
+  await expect(panel.getByText('Charged before reconnect', { exact: true }).first()).toBeVisible();
+  expect(requests.map(url => url.search)).toEqual(Array(5).fill('?limit=12'));
 });

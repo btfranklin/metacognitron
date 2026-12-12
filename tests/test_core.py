@@ -4,10 +4,12 @@ import asyncio
 import json
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from metacognitron import RunStoppedError
 from metacognitron.core import (
     Engine,
     ExpenseLedger,
@@ -861,8 +863,6 @@ async def test_completion_validator_cannot_exceed_call_limit(tmp_path):
 
 
 async def test_failed_completion_validator_stops_run(tmp_path):
-    from metacognitron import RunStoppedError
-
     def broken_validator(answer):
         raise RuntimeError("Host failure")
 
@@ -1027,3 +1027,327 @@ async def test_resume_preserves_exhausted_limits_and_accepts_lower_caps(tmp_path
     with pytest.raises(RunLimitError, match="call limit"):
         await restored.step()
     assert len(provider.requests) == 1
+
+
+@pytest.mark.parametrize("boundary", ["serialization", "artifact", "receipt"])
+async def test_action_result_persistence_failure_stops_without_replaying(
+    tmp_path: Path, monkeypatch: Any, boundary: str
+) -> None:
+    class BrokenResult:
+        def __str__(self) -> str:
+            raise RuntimeError("cannot serialize result")
+
+    calls = [ToolCall("first", "mutate", {}), ToolCall("second", "mutate", {})]
+    provider = FakeProvider([reply("r1", calls), reply("r2", text="Must not complete.")])
+    tools = FakeTools(BrokenResult() if boundary == "serialization" else "changed")
+    engine = setup(tmp_path, provider, tools)
+    checkpoint = await engine.checkpoint()
+    with monkeypatch.context() as patch:
+        if boundary == "artifact":
+            def fail_artifact(text: str) -> str:
+                raise OSError("cannot save artifact")
+
+            patch.setattr(engine.store, "save_artifact", fail_artifact)
+        if boundary == "receipt":
+            append = engine.store.append
+
+            def fail_receipt(kind: str, payload: dict[str, Any]) -> dict[str, Any]:
+                if kind == "tool_action_completed":
+                    raise OSError("cannot save receipt")
+                return append(kind, payload)
+
+            patch.setattr(engine.store, "append", fail_receipt)
+
+        with pytest.raises(RunStoppedError, match="result"):
+            await engine.step()
+
+    assert engine.done and engine.result is None
+    assert "0" * 64 not in json.dumps(engine.tail)
+    assert await engine.step() is None
+    resumed = Engine.resume(
+        engine.run_id, engine.agent_id, engine.context.task,
+        provider, engine.store, engine.ledger, tools, checkpoint=checkpoint,
+    )
+    assert resumed.done
+    assert await resumed.step() is None
+    assert len(provider.requests) == tools.calls == 1
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_steering_on_action_start_rejects_dispatch(
+    tmp_path: Path, asynchronous: bool
+) -> None:
+    provider = FakeProvider([reply("r1", [ToolCall("write", "mutate", {})])])
+    tools = FakeTools()
+    engine = setup(tmp_path, provider, tools)
+
+    def steer_on_start(kind: str, payload: dict[str, Any]) -> None:
+        if kind == "tool_action_started":
+            engine.steer("Do not write.")
+
+    async def async_steer_on_start(kind: str, payload: dict[str, Any]) -> None:
+        if kind == "tool_action_started":
+            await asyncio.sleep(0)
+            steer_on_start(kind, payload)
+
+    engine.on_event = async_steer_on_start if asynchronous else steer_on_start
+    await engine.step()
+
+    assert tools.calls == 0
+    assert not engine.done
+    assert engine.store.action_records()[0]["outcome"] == "tool_action_rejected"
+
+
+async def test_unfinished_checkpoint_requires_its_completion_guard(tmp_path: Path) -> None:
+    provider = FakeProvider([reply("r1", text="Done.")])
+    engine = setup(tmp_path, provider)
+    engine.completion_guard = lambda: None
+    checkpoint = await engine.checkpoint()
+    args = (engine.run_id, engine.agent_id, engine.context.task, provider,
+            engine.store, engine.ledger)
+
+    with pytest.raises(ValueError, match="completion guard"):
+        Engine.resume(*args, checkpoint=checkpoint)
+
+    restored = Engine.resume(*args, checkpoint=checkpoint, completion_guard=lambda: None)
+    assert await restored.run() == "Done."
+    assert Engine.resume(*args).result == "Done."
+
+
+async def test_time_limit_stops_an_in_flight_provider_request(tmp_path: Path) -> None:
+    engine = setup(tmp_path, WaitingProvider(), limits=Limits(max_seconds=0.05))
+
+    with pytest.raises(RunLimitError, match="time limit"):
+        await asyncio.wait_for(engine.run(), timeout=1)
+
+    assert engine.done and engine.result is None
+    assert engine.ledger.summary(run_id=engine.run_id)["unpriced_calls"] == 1
+    assert any(event["kind"] == "provider_attempt_unknown" for event in engine.store.events())
+
+
+async def test_time_limit_stops_an_in_flight_tool_and_preserves_usage(tmp_path: Path) -> None:
+    tools = WaitingTools()
+    calls = [ToolCall("first", "mutate", {}), ToolCall("second", "mutate", {})]
+    engine = setup(
+        tmp_path,
+        FakeProvider([reply("r1", calls)]),
+        tools,
+        Limits(max_seconds=0.1),
+    )
+
+    with pytest.raises(RunLimitError, match="time limit"):
+        await asyncio.wait_for(engine.run(), timeout=1)
+
+    assert engine.done and engine.result is None
+    assert tools.started.is_set() and tools.calls == 1
+    assert engine.ledger.summary(run_id=engine.run_id)["unpriced_calls"] == 0
+    assert [record["outcome"] for record in engine.store.action_records()] == [
+        "tool_action_unknown"
+    ]
+    assert "0" * 64 not in json.dumps(engine.tail)
+
+
+@pytest.mark.parametrize(
+    "boundary", ["model_reply", "tool_action_started", "tool_action_completed"]
+)
+async def test_time_limit_rejects_late_actions_with_known_usage_and_receipts(
+    tmp_path: Path, monkeypatch: Any, boundary: str
+) -> None:
+    clock = SimpleNamespace(now=1.0)
+    monkeypatch.setattr("metacognitron.core.engine.time", SimpleNamespace(
+        monotonic=lambda: clock.now
+    ))
+    tools = FakeTools()
+    calls = [ToolCall("first", "mutate", {}), ToolCall("second", "mutate", {})]
+    engine = setup(tmp_path, FakeProvider([reply("r1", calls)]), tools, Limits(max_seconds=1))
+
+    def advance_on_event(kind: str, payload: dict[str, Any]) -> None:
+        if kind == boundary:
+            clock.now = 3
+
+    engine.on_event = advance_on_event
+
+    with pytest.raises(RunLimitError, match="time limit"):
+        await engine.step()
+
+    assert tools.calls == (1 if boundary == "tool_action_completed" else 0)
+    assert engine.ledger.summary(run_id=engine.run_id)["unpriced_calls"] == 0
+    expected = {
+        "model_reply": [],
+        "tool_action_started": ["tool_action_rejected"],
+        "tool_action_completed": ["tool_action_completed"],
+    }
+    assert [record["outcome"] for record in engine.store.action_records()] == expected[boundary]
+    assert "0" * 64 not in json.dumps(engine.tail)
+
+
+async def test_time_limit_checks_again_after_completion_callbacks(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    clock = SimpleNamespace(now=1.0)
+    monkeypatch.setattr("metacognitron.core.engine.time", SimpleNamespace(
+        monotonic=lambda: clock.now
+    ))
+    engine = setup(
+        tmp_path, FakeProvider([reply("r1", text="Late.")]), limits=Limits(max_seconds=1)
+    )
+
+    def validator(text: str) -> None:
+        clock.now = 3
+
+    engine.completion_validator = validator
+
+    with pytest.raises(RunLimitError, match="time limit"):
+        await engine.step()
+
+    assert engine.done and engine.result is None
+    assert engine.ledger.summary(run_id=engine.run_id)["unpriced_calls"] == 0
+    assert not any(event["kind"] == "run_completed" for event in engine.store.events())
+
+
+async def test_active_time_survives_restart_and_excludes_idle_time(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    clock = SimpleNamespace(now=1.0)
+    monkeypatch.setattr("metacognitron.core.engine.time", SimpleNamespace(
+        monotonic=lambda: clock.now
+    ))
+    provider = FakeProvider([reply("r1", text="First."), reply("r2", text="Followup.")])
+    engine = setup(tmp_path, provider, limits=Limits(max_seconds=1))
+
+    def advance_on_reply(kind: str, payload: dict[str, Any]) -> None:
+        if kind == "model_reply":
+            clock.now += 0.6
+        elif kind == "run_completed":
+            clock.now += 10
+
+    engine.on_event = advance_on_reply
+    clock.now = 20
+    assert await engine.run() == "First."
+    clock.now = 40
+    checkpoint = await engine.checkpoint()
+    assert engine.store.load_checkpoint(checkpoint)["elapsed_seconds"] == pytest.approx(0.6)
+    clock.now = 60
+    restored = Engine.resume(
+        engine.run_id, engine.agent_id, engine.context.task,
+        provider, engine.store, engine.ledger, on_event=advance_on_reply, checkpoint=checkpoint,
+    )
+    restored.done, restored.result = False, None
+
+    with pytest.raises(RunLimitError, match="time limit"):
+        await restored.run()
+
+    assert restored.result is None
+    assert restored.calls_used == 2
+
+
+async def test_active_time_excludes_explicit_pause_inside_a_tool(tmp_path: Path) -> None:
+    signal = asyncio.Event()
+    waiting = asyncio.Event()
+
+    class PausedTool(FakeTools):
+        async def execute(self, name: str, arguments: dict[str, Any], call_id: str) -> Any:
+            waiting.set()
+            await engine.wait_while_paused(signal)
+            return await super().execute(name, arguments, call_id)
+
+    provider = FakeProvider([
+        reply("r1", [ToolCall("write", "mutate", {})]),
+        reply("r2", text="Done."),
+    ])
+    tools = PausedTool()
+    engine = setup(tmp_path, provider, tools, Limits(max_seconds=0.1))
+    task = asyncio.create_task(engine.run())
+    await asyncio.wait_for(waiting.wait(), timeout=1)
+    await asyncio.sleep(0.15)
+    signal.set()
+
+    assert await asyncio.wait_for(task, timeout=1) == "Done."
+    assert tools.calls == 1
+
+
+async def test_resume_keeps_the_known_receipt_when_action_returns_at_the_deadline(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    clock = SimpleNamespace(now=1.0)
+    monkeypatch.setattr("metacognitron.core.engine.time", SimpleNamespace(
+        monotonic=lambda: clock.now
+    ))
+    tools = FakeTools()
+    provider = FakeProvider([reply("r1", [ToolCall("write", "mutate", {})])])
+    engine = setup(tmp_path, provider, tools, Limits(max_seconds=1))
+    checkpoint = None
+
+    def on_event(kind: str, payload: dict[str, Any]) -> None:
+        nonlocal checkpoint
+        if kind == "tool_action_started":
+            checkpoint, _ = engine.save_checkpoint()
+        elif kind == "tool_action_completed":
+            clock.now = 3
+
+    engine.on_event = on_event
+
+    with pytest.raises(RunLimitError, match="time limit"):
+        await engine.step()
+
+    assert checkpoint is not None
+    resumed = Engine.resume(
+        engine.run_id, engine.agent_id, engine.context.task,
+        provider, engine.store, engine.ledger, tools, checkpoint=checkpoint,
+    )
+    assert resumed.done and await resumed.step() is None
+    assert [record["outcome"] for record in engine.store.action_records()] == [
+        "tool_action_completed"
+    ]
+
+
+async def test_time_limit_blocks_provider_dispatch_without_an_unknown_expense(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    clock = SimpleNamespace(now=1.0)
+    monkeypatch.setattr("metacognitron.core.engine.time", SimpleNamespace(
+        monotonic=lambda: clock.now
+    ))
+    provider = FakeProvider([reply("r1", text="Must not be requested.")])
+    engine = setup(tmp_path, provider, limits=Limits(max_seconds=1))
+
+    def on_event(kind: str, payload: dict[str, Any]) -> None:
+        if kind == "model_request":
+            clock.now = 3
+
+    engine.on_event = on_event
+    with pytest.raises(RunLimitError, match="time limit"):
+        await engine.run()
+
+    assert engine.done and engine.result is None
+    assert provider.requests == []
+    engine.ledger.recover_requests(engine.store, engine.run_id, engine.agent_id)
+    assert engine.ledger.records() == []
+
+
+async def test_reply_receipt_failure_stops_without_repeating_provider_request(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    provider = FakeProvider([reply("r1", text="Done."), reply("r2", text="Must not be requested.")])
+    engine = setup(tmp_path, provider)
+    checkpoint = await engine.checkpoint()
+    append = engine.store.append
+
+    def fail_receipt(kind: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if kind == "model_reply":
+            raise OSError("cannot save reply")
+        return append(kind, payload)
+
+    monkeypatch.setattr(engine.store, "append", fail_receipt)
+    with pytest.raises(RunStoppedError, match="provider reply"):
+        await engine.step()
+
+    assert engine.done and engine.result is None
+    assert await engine.step() is None
+    resumed = Engine.resume(
+        engine.run_id, engine.agent_id, engine.context.task,
+        provider, engine.store, engine.ledger, checkpoint=checkpoint,
+    )
+    assert resumed.done and await resumed.step() is None
+    assert len(provider.requests) == 1
+    assert engine.ledger.summary(run_id=engine.run_id)["unpriced_calls"] == 0

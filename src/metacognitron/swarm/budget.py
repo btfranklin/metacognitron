@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
-from metacognitron.core import ModelRequest, RunLimitError, Usage
+from metacognitron.core import ModelRequest, RunLimitError
 
 from .routing import ModelRoutes
 
@@ -55,7 +55,8 @@ class BudgetedProvider:
             async with self.swarm.budget_lock:
                 self.swarm.reserved_usd -= amount
 
-    async def complete(self, request: ModelRequest) -> Any:
+    def reservation(self, request: ModelRequest) -> tuple[Decimal, Decimal]:
+        """Return the maximum charge and the part reserved for hosted search."""
         input_bound = (
             len(
                 json.dumps(
@@ -75,18 +76,16 @@ class BudgetedProvider:
                 request.model, ledger, input_bound, request.max_output_tokens
             )
         else:
-            quotes = [
-                ledger.estimate(
-                    request.model.split("/", 1)[-1],
-                    Usage(input_bound, request.max_output_tokens, cache_write_tokens=w),
-                )
-                for w in (0, input_bound)
-            ]
-            if None in quotes:
+            tier = self.service_tier_for(request.model)
+            quote = ledger.input_reserve(
+                request.model, input_bound, request.max_output_tokens,
+                service_tier="default" if tier == "default" else "fast",
+            )
+            if quote is None:
                 raise RunLimitError(
                     "This model has no verified price. Add a rate before running it."
                 )
-            reserve = max(q for q in quotes if q is not None)
+            reserve = quote
         search = Decimal("0")
         if request.web_search:
             route = self.search_route(request.model)
@@ -98,7 +97,12 @@ class BudgetedProvider:
                 )
             except ValueError as exc:
                 raise RunLimitError(str(exc)) from exc
-        async with self.reserve(reserve + search, search):
+        return reserve + search, search
+
+    async def complete(self, request: ModelRequest) -> Any:
+        amount, search = self.reservation(request)
+        ledger = self.swarm.ledger
+        async with self.reserve(amount, search):
             if isinstance(self.provider, ModelRoutes):
                 reply = await self.provider.dispatch(request, self.run_id, ledger)
             else:

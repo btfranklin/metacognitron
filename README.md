@@ -64,7 +64,7 @@ asyncio.run(main())
 
 Pass `completion_validator=` to check a proposed final answer. The callback receives the answer text. Return `None` to accept it or a reason string to request a correction within the remaining run budget. A validator exception stops the run. Supply the same validator when you resume an unfinished run.
 
-Use `await agent.step()` when your application controls individual turns. Use `Engine.resume(...)` with the same run ID, agent ID, store, ledger, and tools to load a checkpoint. Wait for each call to `step()` or `run()` to finish before you start another call on the same engine. Resume uses the saved limits. You can supply stricter limits. For an unfinished checkpoint without saved limits, supply the original limits. Inspect stopped runs before retrying. Requests and tool outputs can contain private data. Choose a storage directory with the same access controls as the source data.
+Use `await agent.step()` when your application controls individual turns. Use `Engine.resume(...)` with the same run ID, agent ID, store, ledger, and tools to load a checkpoint. Wait for each call to `step()` or `run()` to finish before you start another call on the same engine. Resume uses the saved limits. You can supply stricter limits. For an unfinished checkpoint without saved limits, supply the original limits. Supply the original completion guard and validator if the unfinished run used them. The time limit counts active turns. Inspect stopped runs before retrying. Requests and tool outputs can contain private data. Choose a storage directory with the same access controls as the source data.
 
 ## Enable hosted web search
 
@@ -160,14 +160,22 @@ async def compare_notes(root: Path, notes: dict[str, str]):
         outcome = await team.run_task(
             lead["id"], "Compare the notes titled Alpha and Beta. Cite each by title."
         )
-        if outcome["status"] != "completed":
-            raise RuntimeError(outcome["error"] or outcome["status"])
-        return outcome["result"]
+        if outcome.status != "completed":
+            raise RuntimeError(outcome.error or outcome.status)
+        return outcome.output
     finally:
         await team.close()
 ```
 
-The team saves agent identities, assignments, and shared notes between tasks. Reuse an existing agent ID for a follow-up. The factory supplies tools for each new or resumed run, including delegated work. Omitting the factory enables the built-in coding workspace tools. See the [workbench guide](https://github.com/btfranklin/metacognitron/blob/main/docs/workbench.md#delegated-workers) for worker model selection and provider settings.
+`await team.run_task(...)` returns a frozen `RunResult` from `metacognitron.team`.
+Use `outcome.run_id` to identify this assignment, even after the agent starts another one.
+Use `outcome.usage` for the lead and `outcome.mission_usage` for the lead and all workers.
+Each `UsageSummary` includes request counts, token counts, and cost in US dollars.
+The `cost_usd` property returns a `Decimal` or `None` if any charge is unknown.
+In that case, use `known_cost_usd` and `unpriced_calls` to inspect the partial total.
+Optional workbench summaries have a separate budget.
+
+The team saves agent identities, assignments, and shared notes between tasks. Use `team.send_user_message(agent_id, text)` to continue a completed assignment with its remaining budget. Use `run_task` to start a new assignment. Read `team.get_agent(agent_id)` for a fresh snapshot. The factory supplies tools for each new or resumed run, including delegated work. Omitting the factory enables the built-in coding workspace tools. See the [workbench guide](https://github.com/btfranklin/metacognitron/blob/main/docs/workbench.md#delegated-workers) for worker model selection and provider settings.
 
 ## Develop
 

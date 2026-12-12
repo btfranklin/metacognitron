@@ -5,7 +5,7 @@ from decimal import Decimal
 
 import httpx
 
-from metacognitron.core import ExpenseLedger, ModelReply, ModelRequest, RunLimitError, Usage
+from metacognitron.core import ExpenseLedger, ModelReply, ModelRequest, RunLimitError
 from metacognitron.core.providers.chat import ChatCompletionsProvider
 from metacognitron.core.providers.openai import OpenAIProvider
 
@@ -83,13 +83,12 @@ class ModelRoutes:
                 Decimal(str(prices["prompt"])) * inputs
                 + Decimal(str(prices["completion"])) * outputs
             ) / 1_000_000
-        name = canonical(model).split("/", 1)[1]
-        quotes = [
-            ledger.estimate(name, Usage(inputs, outputs, cache_write_tokens=w)) for w in (0, inputs)
-        ]
-        if None in quotes:
+        quote = ledger.input_reserve(
+            model, inputs, outputs, service_tier=self.service_tier_for(model) or "default"
+        )
+        if quote is None:
             raise RunLimitError(f"No verified price for {model}.")
-        return max(q for q in quotes if q is not None)
+        return quote
 
     async def dispatch(
         self, request: ModelRequest, session: str, ledger: ExpenseLedger

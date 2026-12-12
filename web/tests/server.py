@@ -47,8 +47,11 @@ with TemporaryDirectory(prefix="metacognitron-browser-") as directory:
     elif "--empty" not in sys.argv:
         swarm = app.state.swarm
         agent = swarm.create_agent("Atlas", "Builder")
-        agent.update(run_id="browser-fixture", status="completed", task="Inspect saved evidence")
-        swarm.records.save_agent(agent)
+        owner = swarm._agent(agent["id"])
+        owner.current.update(run_id="browser-fixture", root_run_id="browser-fixture",
+                             status="completed", task="Inspect saved evidence")
+        swarm.records.save_agent(owner)
+        agent = owner.snapshot()
         store = RunStore(settings.state_dir / "runs" / agent["run_id"])
         store.save_checkpoint({"context": Context(agent["task"]).snapshot()})
         store.save_artifact("A" * 12000 + "🛰" * 12000 + "C" * 12000 + "End 🌙")

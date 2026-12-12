@@ -41,7 +41,7 @@ async def test_new_task_does_not_inherit_stopped_task_corrections(tmp_path, stat
     agent = swarm.create_agent("Agent", "Builder")
     swarm.start_task(agent["id"], "Task A")
     await finish(swarm, agent["id"])
-    assert agent["status"] == "blocked"
+    assert swarm.get_agent(agent["id"])["status"] == "blocked"
     if status == "cancelled":
         swarm.control(agent["id"], "cancel")
     correction = "For Task A use only red files."
@@ -49,7 +49,9 @@ async def test_new_task_does_not_inherit_stopped_task_corrections(tmp_path, stat
     swarm.start_task(agent["id"], "Task B is unrelated")
     await finish(swarm, agent["id"])
     assert correction not in json.dumps(provider.requests[-1].input)
-    assert any(message["text"] == correction for message in agent["messages"])
+    assert any(
+        message["text"] == correction for message in swarm.get_agent(agent["id"])["messages"]
+    )
     await swarm.close()
 
 
@@ -73,11 +75,11 @@ async def test_completed_task_continuation_keeps_its_run_and_new_correction(tmp_
     agent = swarm.create_agent("Agent", "Builder")
     swarm.start_task(agent["id"], "First task")
     await finish(swarm, agent["id"])
-    run_id = agent["run_id"]
+    run_id = swarm.get_agent(agent["id"])["run_id"]
     swarm.send_user_message(agent["id"], "Also check exact value 78231.")
     await finish(swarm, agent["id"])
-    assert agent["run_id"] == run_id
-    assert agent["calls"] == 2
+    assert swarm.get_agent(agent["id"])["run_id"] == run_id
+    assert swarm.get_agent(agent["id"])["calls"] == 2
     assert "78231" in json.dumps(provider.requests[-1].input)
     await swarm.close()
 
@@ -117,7 +119,7 @@ async def test_correction_while_tool_waits_prevents_the_write(tmp_path, boundary
         swarm.workspace_lock.release()
     await finish(swarm, agent["id"])
     assert not (swarm.settings.workspace / "forbidden.txt").exists()
-    assert agent["status"] == "completed"
+    assert swarm.get_agent(agent["id"])["status"] == "completed"
     assert "Do not write forbidden.txt." in json.dumps(provider.requests[-1].input)
     assert any(event["kind"] == "tool_action_rejected" for event in engine.store.events())
     await swarm.close()
@@ -150,7 +152,7 @@ async def test_startup_reconciles_old_run_before_another_agent_spends(tmp_path, 
     recovered.start_task(agent["id"], "New task")
     await finish(recovered, agent["id"])
     assert len(provider.requests) == (1 if usage_saved else 0)
-    assert agent["status"] == ("completed" if usage_saved else "blocked")
+    assert recovered.get_agent(agent["id"])["status"] == ("completed" if usage_saved else "blocked")
     await recovered.close()
 
 
@@ -163,7 +165,7 @@ async def test_shared_evidence_remains_readable_after_author_reuse(tmp_path):
     for agent in (author, reader):
         swarm.start_task(agent["id"], "First task")
         await finish(swarm, agent["id"])
-    old_run = author["run_id"]
+    old_run = swarm.get_agent(author["id"])["run_id"]
     reference = swarm.engines[author["id"]].store.save_artifact("Evidence 81642")
     entry = json.loads(
         await CodingTools(swarm, author["id"]).execute(
@@ -173,7 +175,7 @@ async def test_shared_evidence_remains_readable_after_author_reuse(tmp_path):
     assert entry["run_id"] == old_run
     swarm.start_task(author["id"], "Second unrelated task")
     await finish(swarm, author["id"])
-    assert author["run_id"] != old_run
+    assert swarm.get_agent(author["id"])["run_id"] != old_run
     arguments = {
         "agent_id": author["id"],
         "run_id": entry["run_id"],
@@ -232,7 +234,7 @@ async def test_follow_up_requires_original_workspace_and_permissions(tmp_path, r
     messages = list(agent["messages"])
     with pytest.raises(ValueError, match="workspace"):
         swarm.send_user_message(agent_id, "Continue with old files.")
-    assert agent["messages"] == messages
+    assert swarm.get_agent(agent["id"])["messages"] == messages
     assert len(provider.requests) == 1
     swarm.start_task(agent_id, "New task")
     await finish(swarm, agent_id)
@@ -280,11 +282,11 @@ async def test_long_worker_report_can_be_read_by_the_coordinator(tmp_path):
         swarm.start_task(parent["id"], "Collect a report")
         swarm.assign_task(parent["id"], child["id"], "Write a report")
         await finish(swarm, child["id"])
-        text = parent["observations"][0]["text"]
+        text = swarm.get_agent(parent["id"])["observations"][0]["text"]
         assert len(text.encode()) <= 4000
         report = json.loads(text)
         assert report["status"] == "completed"
-        assert report["run_id"] == child["run_id"]
+        assert report["run_id"] == swarm.get_agent(child["id"])["run_id"]
         imported = await CodingTools(swarm, parent["id"]).execute(
             "read_agent_artifact",
             {
@@ -301,7 +303,8 @@ async def test_long_worker_report_can_be_read_by_the_coordinator(tmp_path):
         assert json.loads(full)["result"] == result
         release.set()
         await finish(swarm, parent["id"])
-        assert parent["status"] == "completed", parent["error"]
+        current = swarm.get_agent(parent["id"])
+        assert current["status"] == "completed", current["error"]
     finally:
         await swarm.close()
 
@@ -311,7 +314,7 @@ async def test_follow_up_does_not_guess_missing_workspace_settings(tmp_path):
     swarm = Swarm(settings(tmp_path), provider)
     agent = swarm.create_agent("Agent", "Builder")
     await swarm.run_task(agent["id"], "First task")
-    del agent["run_workspace"]
+    del swarm._agent(agent["id"]).current["run_workspace"]
     with pytest.raises(ValueError, match="no saved workspace"):
         swarm.send_user_message(agent["id"], "Continue")
     assert len(provider.requests) == 1
