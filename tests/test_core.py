@@ -504,6 +504,40 @@ async def test_incomplete_reply_usage_is_recorded_before_engine_stops(tmp_path: 
 
 
 @pytest.mark.asyncio
+async def test_incomplete_tool_call_at_output_limit_does_not_run(tmp_path: Path) -> None:
+    incomplete = ModelReply(
+        id="cut-off",
+        text="",
+        calls=[ToolCall("write", "mutate", {})],
+        usage=Usage(input_tokens=20, output_tokens=4096),
+        output=[],
+        model="gpt-6-luna",
+        status="incomplete",
+    )
+    tools = FakeTools()
+    engine = setup(tmp_path, FakeProvider([incomplete]), tools)
+    await engine.step()
+    assert tools.calls == 0
+    assert engine.done and "4,096-token output limit" in (engine.stop_reason or "")
+    assert engine.ledger.records()[0]["output_tokens"] == 4096
+
+
+@pytest.mark.asyncio
+async def test_context_stop_reports_total_and_preserves_tool_result(tmp_path: Path) -> None:
+    call = ToolCall("write", "mutate", {"data": "x" * 24000})
+    engine = setup(
+        tmp_path, FakeProvider([reply("r1", [call])]), FakeTools("saved once"),
+        Limits(context_tokens=5000, output_tokens=256),
+    )
+    await engine.step()
+    assert engine.done
+    reason = engine.stop_reason or ""
+    assert f"{engine.request_token_estimate():,} tokens" in reason
+    assert "256 for output" in reason and "limit is 5,000" in reason
+    assert engine.store.read_artifact(engine.store.action_records()[0]["artifact"]) == "saved once"
+
+
+@pytest.mark.asyncio
 async def test_cost_limit_reserves_full_request_before_provider_call(tmp_path: Path) -> None:
     provider = FakeProvider([reply("should-not-run", text="No call")])
     engine = setup(tmp_path, provider, limits=Limits(max_cost_usd=Decimal("0.0001")))

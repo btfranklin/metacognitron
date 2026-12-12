@@ -24,6 +24,12 @@ value. The service reads the keys without copying them into run state.
 pdm run serve
 ```
 
+When a provider key is available, the server checks the local tokenizer cache.
+If necessary, it downloads the public `o200k_base` data from OpenAI and verifies
+the checksum. This download sends no task data or API key. Set `TIKTOKEN_CACHE_DIR`
+to an empty string in the shell to disable the download and cache. If there is no
+verified data, each UTF-8 byte counts as one token. This can stop tasks early.
+
 Open [the local app](http://127.0.0.1:8765). Select **Choose workspace** to set the
 directory for file tools. Select **New agent** or **Create team**, then select an agent
 and assign a task. The task form lists models that can use the configured provider keys.
@@ -52,6 +58,19 @@ Review or edit the task, check the agent and run limits, then select **Start tas
 If there are no agents, this creates the default team and assigns the task to Atlas.
 The link supplies only the task text. All links use the same workspace and saved
 history. Keep private information out of URLs because browsers and servers can log them.
+
+For the Antikythera demo, use a clean workspace. A large file can exceed the
+default limit of 4,096 output tokens. To give the agents more room, start the
+workbench with these settings and select `openai/gpt-6.2-sol` for Atlas.
+
+```sh
+METACOGNITRON_CONTEXT_TOKENS=65536 METACOGNITRON_OUTPUT_TOKENS=12288 pdm run serve
+```
+
+This command keeps the configured cost limits. The service reserves the full output
+allowance before each call. A higher allowance can leave less budget for later calls.
+The expense log records usage for each agent. A delegated task has its own run limit.
+The team limit applies to all agents together.
 
 ## Follow a mission
 

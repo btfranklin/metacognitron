@@ -17,6 +17,7 @@ from .ledger import ExpenseLedger
 from .models import Limits, ModelReply, ModelRequest, ToolCall, Usage
 from .provider import Provider, ProviderError, ToolRejectedError, ToolSet
 from .store import RunStore
+from .tokenizer import tokenizer_cached
 from .tool_calls import tool_definitions, validate_reply_calls, validate_tail
 
 EventCallback = Callable[[str, dict[str, Any]], Any]
@@ -174,27 +175,10 @@ class Engine:
         if self.token_counter is not None:
             return self.token_counter(serialized)
         try:
-            import os
-            import tempfile
-
             import tiktoken
 
-            url = "https://openaipublic.blob.core.windows.net/encodings/o200k_base.tiktoken"
-            if "TIKTOKEN_CACHE_DIR" in os.environ:
-                cache_dir = os.environ["TIKTOKEN_CACHE_DIR"]
-            elif "DATA_GYM_CACHE_DIR" in os.environ:
-                cache_dir = os.environ["DATA_GYM_CACHE_DIR"]
-            else:
-                cache_dir = os.path.join(tempfile.gettempdir(), "data-gym-cache")
-            cache_key = hashlib.sha1(url.encode()).hexdigest()
-            cache_path = os.path.join(cache_dir, cache_key)
-            expected_hash = "446a9538cb6c348e3516120d7c08b09f57c36495e2acfffe59a5bf8b0cfb1a2d"
-            if cache_dir and os.path.isfile(cache_path):
-                with open(cache_path, "rb") as stream:
-                    cached_data = stream.read()
-                if hashlib.sha256(cached_data).hexdigest() == expected_hash:
-                    encoding = tiktoken.get_encoding("o200k_base")
-                    return len(encoding.encode(serialized))
+            if tokenizer_cached():
+                return len(tiktoken.get_encoding("o200k_base").encode_ordinary(serialized))
         except ImportError, OSError, ValueError:
             pass
         # A token contains at least one byte. Do not fetch tokenizer data on an
@@ -483,9 +467,18 @@ class Engine:
         )
         if reply.status != "completed":
             self.done = True
-            self.stop_reason = (
-                f"Provider returned status {reply.status}; inspect the saved response."
-            )
+            if (
+                reply.status == "incomplete"
+                and reply.usage.output_tokens >= request.max_output_tokens
+            ):
+                self.stop_reason = (
+                    f"The reply reached the {request.max_output_tokens:,}-token output limit. "
+                    "No local tools ran from this reply. Inspect the saved response."
+                )
+            else:
+                self.stop_reason = (
+                    f"Provider returned status {reply.status}. Inspect the saved response."
+                )
             await self._emit("run_stopped", {"reason": self.stop_reason})
             return reply
 
@@ -619,9 +612,14 @@ class Engine:
                 high = middle - 1
         candidate = prefix + text[:low] + "\n[Read the saved result for the remaining text.]"
         item["output"] = candidate
-        if self.request_token_estimate(request) > self.limits.context_tokens:
+        estimated = self.request_token_estimate(request)
+        if estimated > self.limits.context_tokens and not self.done:
             self.done = True
-            self.stop_reason = "The complete request cannot fit after saving the tool result."
+            self.stop_reason = (
+                f"Tool result saved. The next request needs about {estimated:,} tokens "
+                f"including {request.max_output_tokens:,} for output. "
+                f"The context limit is {self.limits.context_tokens:,}."
+            )
             self.store.append("run_stopped", {"reason": self.stop_reason})
         return candidate
 
