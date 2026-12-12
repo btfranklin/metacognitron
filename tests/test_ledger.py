@@ -54,6 +54,15 @@ def test_service_tier_and_long_context_multipliers_apply(tmp_path: Path) -> None
     assert row["context_rate"] == "long"
 
 
+def test_astra_rates_cover_short_context_long_context_and_historical_runs(tmp_path: Path) -> None:
+    ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
+    for model in ("gpt-6.3-astra", "gpt-6.2-astra"):
+        short = Usage(272_000, 10_000, cached_input_tokens=100_000, cache_write_tokens=100_000)
+        long = replace(short, input_tokens=272_001)
+        assert ledger.estimate(model, short) == Decimal("2.016")
+        assert ledger.estimate(model, long) == Decimal("3.832016")
+
+
 def test_unknown_model_is_unpriced_and_duplicate_response_is_idempotent(tmp_path: Path) -> None:
     ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
     reply = model_reply(model="provider-new-model")

@@ -19,6 +19,8 @@ class Records:
             "(key TEXT PRIMARY KEY, text TEXT NOT NULL, owner TEXT NOT NULL, "
             "revision INTEGER, run_id TEXT);"
             "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+            "CREATE INDEX IF NOT EXISTS events_by_run_and_kind ON events "
+            "(json_extract(data, '$.payload.run_id'), json_extract(data, '$.kind'), id);"
         )
         # Existing notes keep their text and ownership. Their run is unknown.
         if "run_id" not in {row["name"] for row in self.db.execute("PRAGMA table_info(shared)")}:
@@ -43,6 +45,17 @@ class Records:
     def events(self, limit: int = 100) -> list[dict[str, Any]]:
         rows = self.db.execute("SELECT id,data FROM events ORDER BY id DESC LIMIT ?", (limit,))
         return [{**json.loads(row[1]), "id": row[0]} for row in reversed(list(rows))]
+
+    def run_events(
+        self, run_id: str, kinds: tuple[str, ...], limit: int = 30
+    ) -> list[dict[str, Any]]:
+        placeholders = ",".join("?" for _ in kinds)
+        rows = self.db.execute(
+            "SELECT id,data FROM events WHERE json_extract(data, '$.payload.run_id') = ? "
+            f"AND json_extract(data, '$.kind') IN ({placeholders}) ORDER BY id DESC LIMIT ?",
+            (run_id, *kinds, limit),
+        )
+        return [{**json.loads(row[1]), "id": row[0]} for row in rows]
 
     def shared(self) -> list[dict[str, Any]]:
         return [dict(row) for row in self.db.execute("SELECT * FROM shared ORDER BY key")]

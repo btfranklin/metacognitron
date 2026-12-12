@@ -7,15 +7,13 @@ openai:
     evidence:
       - https://developers.openai.com/api/docs/models/gpt-6.2-sol
       - https://news.ycombinator.com/item?id=50535230
-  gpt-6.2-astra:
+  gpt-6.3-astra:
     use_when: >-
       Use for difficult engineering or analysis with interacting constraints and costly mistakes.
-      Early developer reports include strong coding results and inconsistent scope adherence. Give
-      it clear boundaries and verification criteria.
-    reviewed_on: "2026-11-29"
+      Give the worker clear boundaries and verification criteria.
+    reviewed_on: "2026-12-11"
     evidence:
-      - https://developers.openai.com/api/docs/models/gpt-6.2-astra
-      - https://news.ycombinator.com/item?id=50535230
+      - https://developers.openai.com/api/docs/models/gpt-6.3-astra
   gpt-6.1-terra:
     use_when: >-
       Use for focused fixes, concise synthesis, and practical drafts such as scripts. An independent

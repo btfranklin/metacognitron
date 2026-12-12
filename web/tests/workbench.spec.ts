@@ -6,9 +6,12 @@ import { fileURLToPath } from 'node:url';
 const projectRoot = fileURLToPath(new URL('../..', import.meta.url));
 const python = execFileSync('pdm', ['info', '--python'], { cwd: projectRoot, encoding: 'utf8' }).trim();
 
-const test = base.extend<{ server: string }>({
-  server: async ({ request }, use) => {
-    const child = spawn(python, ['-u', 'web/tests/server.py'], {
+const test = base.extend<{ server: string; emptyWorkbench: boolean }>({
+  emptyWorkbench: [false, { option: true }],
+  server: async ({ request, emptyWorkbench }, use) => {
+    const args = ['-u', 'web/tests/server.py'];
+    if (emptyWorkbench) args.push('--empty');
+    const child = spawn(python, args, {
       cwd: projectRoot,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -36,6 +39,30 @@ const test = base.extend<{ server: string }>({
   },
 });
 
+test.describe('empty workbench', () => {
+  test.use({ emptyWorkbench: true });
+
+  test('the launch console gives way to the inspector after the first agent joins', async ({ page, server }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.goto(server);
+    const launch = page.getByRole('region', { name: 'Start workbench' });
+    const inspector = page.getByRole('complementary', { name: 'Agent details and activity' });
+    await expect(launch.getByRole('button', { name: 'Create team', exact: true })).toBeVisible();
+    await expect(inspector).toBeHidden();
+    await launch.getByRole('button', { name: 'Choose workspace' }).click();
+    await expect(page.getByRole('dialog', { name: 'Workspace settings' })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await launch.getByRole('button', { name: 'New agent' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Create agent' });
+    await dialog.getByLabel('Name', { exact: true }).fill('Iris');
+    await dialog.getByLabel('Role', { exact: true }).fill('Researcher');
+    await dialog.getByRole('button', { name: 'Create agent', exact: true }).click();
+    await expect(launch).toBeHidden();
+    await expect(page.getByRole('option', { name: /Iris/ })).toHaveAttribute('aria-selected', 'true');
+    await expect(inspector.getByRole('heading', { name: 'Iris', exact: true })).toBeVisible();
+  });
+});
+
 test('artifact pages use server cursors and preserve astral characters once', async ({ page, server }) => {
   const offsets: number[] = [];
   page.on('request', (request) => {
@@ -43,6 +70,9 @@ test('artifact pages use server cursors and preserve astral characters once', as
   });
   await page.goto(server);
   await page.getByRole('button', { name: 'Load context' }).click();
+  const context = page.locator('#context-fold');
+  await expect(context).toHaveAttribute('open', '');
+  await expect(context.getByRole('button', { name: 'Refresh', exact: true })).toBeFocused();
   await page.getByText('Artifacts · 1', { exact: true }).click();
   await page.locator('[data-artifact]').click();
   const dialog = page.getByRole('dialog', { name: 'Saved artifact' });
@@ -128,6 +158,7 @@ test('reduced motion stops rotation and preserves the explicit rotation control'
   await expect(page.locator('#scene')).not.toHaveAttribute('data-unavailable', 'true');
   await rotation.click();
   await expect(rotation).toHaveAttribute('aria-pressed', 'true');
+  await expect(rotation).toBeFocused();
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(rotation).toHaveAttribute('aria-pressed', 'true');
@@ -160,3 +191,71 @@ for (const saved of ['["create-agent"]', '{"interrupted":']) {
     await expect(page.locator('#agent-count')).toHaveText('2');
   });
 }
+
+test('the task form sends the chosen model, hosted search, and lower run limits', async ({ page, server }) => {
+  await page.route('**/api/events', route => route.abort());
+  await page.route('**/api/state', async route => {
+    const response = await route.fetch();
+    const state = await response.json();
+    await route.fulfill({
+      response,
+      json: {
+        ...state,
+        provider_ready: true,
+        task_options: {
+          default_model: 'google/gemini-4-hydrogen',
+          models: [
+            { id: 'google/gemini-4-hydrogen', route: 'google', web_search: false },
+            { id: 'openai/gpt-6.2-sol', route: 'openai', web_search: true },
+            { id: 'anthropic/claude-opus-5.5', route: 'openrouter', web_search: false },
+          ],
+          max_calls: 80,
+          max_cost_usd: '2.00',
+        },
+      },
+    });
+  });
+  await page.route('**/api/agents/*/task', route => route.fulfill({ json: {} }));
+  await page.goto(server);
+  const assign = page.getByRole('button', { name: 'Assign task', exact: true });
+  await assign.click();
+  const form = page.getByRole('dialog', { name: 'Assign task · Atlas' });
+  const task = form.getByLabel('Task', { exact: true });
+  await expect(task).toBeFocused();
+  const scene = page.locator('.scene-panel');
+  await expect.poll(async () => {
+    const area = await scene.boundingBox();
+    const panel = await form.boundingBox();
+    return !!area && !!panel && area.x + area.width <= panel.x + 1;
+  }).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(form).toBeHidden();
+  await expect(assign).toBeFocused();
+  await assign.click();
+  const search = form.getByLabel('Hosted web search');
+  const model = form.getByLabel('Model', { exact: true });
+  await task.fill('Find and cite a source.');
+  await expect(search).toBeDisabled();
+  await expect(model).toHaveAccessibleDescription('Via Google');
+  await model.selectOption('openai/gpt-6.2-sol');
+  await expect(model).toHaveAccessibleDescription('Via OpenAI');
+  await search.check();
+  await model.selectOption('anthropic/claude-opus-5.5');
+  await expect(model).toHaveAccessibleDescription('Via OpenRouter');
+  await expect(search).not.toBeChecked();
+  await expect(search).toBeDisabled();
+  await model.selectOption('openai/gpt-6.2-sol');
+  await search.check();
+  await expect(task).toHaveValue('Find and cite a source.');
+  await page.setViewportSize({ width: 390, height: 740 });
+  await form.getByText('Run limits', { exact: true }).click();
+  await form.getByLabel('Model calls').fill('6');
+  await form.getByLabel('Budget in USD').fill('0.75');
+  const request = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/task'));
+  await form.getByRole('button', { name: 'Start task', exact: true }).click();
+  expect((await request).postDataJSON()).toEqual({
+    text: 'Find and cite a source.', model: 'openai/gpt-6.2-sol',
+    web_search: true, max_calls: 6, max_cost_usd: '0.75',
+  });
+  await expect(form).toBeHidden();
+});

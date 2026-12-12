@@ -24,13 +24,37 @@ value. The service reads the keys without copying them into run state.
 pdm run serve
 ```
 
-Open [the local app](http://127.0.0.1:8765). Create an agent, select its form, and assign a task.
-Use **Message** to steer a task. Pause takes effect at a model or tool boundary.
-Open an agent's details to inspect its result, context, and saved outputs.
+Open [the local app](http://127.0.0.1:8765). Select **Choose workspace** to set the
+directory for file tools. Select **New agent** or **Create team**, then select an agent
+and assign a task. The task form lists models that can use the configured provider keys.
+You can lower the model-call or cost limit for that run. A paused task keeps its
+model, search permission, and limits. Use **Message** to steer the task. Pause takes
+effect at a model or tool boundary.
+
+Select **Hosted web search** in the task form to let the agent search through a
+supported route. When the provider reports a completed action or returns citations,
+a light pulse goes from the teal gateway to the agent. Select a recorded source
+at the gateway to open its page. The expense log includes the search charge.
+
+The shared context column stands at the center of the turntable. Agents orbit around it.
+The column shows up to seven saved notes as lit shelves. A published
+note lights its shelf and shows an excerpt. Select the **Shared context** readout
+to open the team's notes or go to the note shown in the excerpt.
+Select a floating excerpt or **Evidence** to open the evidence desk. Select
+**Cross-section** to inspect the layers in the selected agent. On the projected layers,
+use the arrow to open that record in the evidence desk. These views show
+recorded tool output, changes to working context, and an excerpt from a later model
+request when available. In the desk, a colored line links records when the harness
+verifies that one record uses another. Select **Before edit** to see what an edit
+replaced. Select **Pin** to hold the evidence while the run continues.
+Select **Orbit** or press Escape to return to the team. Use **Agent details** to show or
+hide the side panel. It gives access to the result, full context, and saved outputs.
 
 Agents see the current team and assigned work in each request. They can assign useful parts
 to available peers, exchange messages, and share findings. Existing agents are used before
-new workers are created. A coordinator waits for its workers and checks their results.
+new workers are created. An assignment, message, or result sends a pulse between the two agents
+and shows a short excerpt in the orbit view. Select the excerpt to read the full transfer in **Events**.
+A coordinator waits for its workers and checks their results.
 A message within the same task can let a completed agent continue under its existing limits.
 Idle agents need an assignment. Paused and cancelled tasks do not start from peer messages.
 

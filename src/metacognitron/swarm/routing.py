@@ -15,7 +15,7 @@ AUTO_CODE = "openrouter/auto-code"
 # Tool-capable worker models with verified context limits and local token prices.
 WORKER_CONTEXT = {
     "openai/gpt-6.2-sol": 1_050_000,
-    "openai/gpt-6.2-astra": 1_050_000,
+    "openai/gpt-6.3-astra": 1_050_000,
     "openai/gpt-6.1-terra": 1_050_000,
     "openai/gpt-6-luna": 1_050_000,
     "google/gemini-4-hydrogen": 1_048_576,

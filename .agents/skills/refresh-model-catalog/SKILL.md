@@ -1,12 +1,16 @@
 ---
 name: refresh-model-catalog
-description: Refresh Metacognitron's supported worker models. Verify current OpenAI, Gemini, and OpenRouter models, research their practical uses, update routing and prices, and remove superseded worker choices.
+description: Refresh Metacognitron's worker model catalog or correct one named model, provider route, or price.
 ---
 
 # Refresh the Metacognitron model catalog
 
 Use this skill for a catalog refresh or a request to research and update the supported models.
 The catalog helps the harness select a worker that can complete a whole assignment.
+
+## Correct one catalog entry
+
+For a named model, route, or price correction, read the affected catalog and rate entries. Verify the exact model and field in the provider's current primary source. Change only affected entries and tests. Check the relationship between catalog limits, route prices, and the expense rate when the correction touches them. Use a targeted test or read-only metadata check. Reserve the full survey and suitability research for a catalog refresh.
 
 ## Verify the available models
 

@@ -246,3 +246,35 @@ async def test_imported_team_can_share_host_evidence_without_workspace_access(
             assert "coding agent" not in request.instructions
     finally:
         await swarm.close()
+
+
+@pytest.mark.asyncio
+async def test_workbench_evidence_matches_edit_and_next_request(tmp_path):
+    old = "Common prefix " * 60 + "west edge"
+    new = old.replace("west edge", "east edge")
+    provider = ScriptProvider([
+        [ToolCall("list", "list_files", {"glob": ""})],
+        [ToolCall("first", "edit_context", {"content": old, "expected_revision": 1})],
+        [ToolCall("second", "edit_context", {"content": new, "expected_revision": 2})],
+    ])
+    swarm = Swarm(settings(tmp_path), provider)
+    try:
+        agent = swarm.create_agent("Sage", "Researcher")
+        result = await swarm.run_task(agent["id"], "Protected instruction: inspect the files.")
+        assert result["status"] == "completed"
+        events = swarm.state()["events"]
+        edits = [e["payload"] for e in events if e["kind"] == "context.edited"]
+        requests = [e["payload"] for e in events if e["kind"] == "model.request"]
+        tool = next(e["payload"] for e in events if e["kind"] == "tool.completed")
+        assert tool["tool"] == "list_files" and tool["artifact"]
+        assert all(p["run_id"] == result["run_id"] for p in [tool, *edits, *requests])
+        assert edits[-1]["before"].endswith("west edge")
+        assert edits[-1]["after"].endswith("east edge")
+        assert len(edits[-1]["after"]) <= 480
+        assert requests[-1]["revision"] == edits[-1]["revision"]
+        assert requests[-1]["excerpt"] == edits[-1]["after"]
+        assert requests[-1]["excerpt"] in json.dumps(provider.requests[-1].input)
+        assert requests[0]["excerpt"] == ""
+        assert "Protected instruction" not in json.dumps(requests)
+    finally:
+        await swarm.close()

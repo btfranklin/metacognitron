@@ -782,11 +782,18 @@ class Engine:
                 self.done = True
                 self.stop_reason = "Invalid context edit limit reached."
             return receipt
+        first_change = next(
+            (i for i, (left, right) in enumerate(zip(old, candidate)) if left != right),
+            min(len(old), len(candidate)),
+        )
+        start = max(0, first_change - 80)
         await self._emit(
             "context_edit_accepted",
             {
                 "revision": self.context.revision,
                 "working": candidate,
+                "before": old[start:start + 480],
+                "after": candidate[start:start + 480],
                 "estimated_tokens": self._token_count(candidate),
             },
         )

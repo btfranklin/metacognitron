@@ -9,7 +9,7 @@ from dotenv import dotenv_values
 
 DEFAULT_WORKER_MODELS = (
     "openai/gpt-6.2-sol",
-    "openai/gpt-6.2-astra",
+    "openai/gpt-6.3-astra",
     "openai/gpt-6.1-terra",
     "openai/gpt-6-luna",
     "google/gemini-4-hydrogen",

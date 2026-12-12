@@ -63,9 +63,10 @@
   --color-accent-status: oklch(76% 0.14 78 / 46%);
   --color-focus-muted: oklch(70% 0.13 205);
   --color-modal-backdrop: oklch(7% 0.025 272 / 74%);
-  --font-display: "Tomorrow", "Trebuchet MS", sans-serif;
-  --font-body: "Geist", -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: "SFMono-Regular", Consolas, monospace;
+  --font-display: Oxanium, "Segoe UI", system-ui, sans-serif;
+  --font-body: var(--font-display);
+  --font-mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
+  --label-tracking: .09em;
   --space-xs: 4px;
   --space-sm: 8px;
   --space-md: 12px;

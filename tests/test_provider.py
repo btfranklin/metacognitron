@@ -104,6 +104,7 @@ async def test_openai_hosted_search_is_bounded_and_exposes_only_provider_evidenc
 
     def respond(request):
         body = json.loads(request.content)
+        assert body["model"] == "gpt-6.3-astra"
         assert body["tools"] == [host_tool, {"type": "web_search", "search_context_size": "low"}]
         assert body["max_tool_calls"] == 1
         assert "web_search_call.action.sources" in body["include"]
@@ -118,7 +119,7 @@ async def test_openai_hosted_search_is_bounded_and_exposes_only_provider_evidenc
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
         provider = OpenAIProvider("test", client=client)
-        request = ModelRequest("", [], [host_tool], 100, "gpt-6.2-astra", web_search=True)
+        request = ModelRequest("", [], [host_tool], 100, "gpt-6.3-astra", web_search=True)
         reply = await provider.complete(request)
         unused = await provider.complete(request)
         incomplete = await provider.complete(request)

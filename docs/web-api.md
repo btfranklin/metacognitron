@@ -10,6 +10,12 @@ All routes use the same origin. The local server binds to loopback.
   "model": "gpt-6.1-sol",
   "provider_ready": true,
   "allow_shell": false,
+  "task_options": {
+    "default_model": "openai/gpt-6.1-sol",
+    "models": [{"id":"openai/gpt-6.1-sol","route":"openai","web_search":true}],
+    "max_calls": 80,
+    "max_cost_usd": "2"
+  },
   "agents": [{"id":"agent-id","name":"Atlas","role":"Builder","status":"idle",
     "task":"","result":"","error":null,"context_tokens":0,"context_limit":24000,
     "calls":0,"cost_usd":"0.000000","unpriced_calls":0,"messages":[],"activity":"Ready"}],
@@ -27,7 +33,14 @@ Agent states: `idle`, `thinking`, `reading`, `writing`, `running`, `editing_cont
 `sharing`, `paused`, `completed`, `cancelled`, `error`, `blocked`.
 
 - `POST /api/agents` with `{name, role}` creates an agent. It returns its state.
-- `POST /api/agents/{id}/task` with `{text}` starts a coding task.
+- `POST /api/agents/{id}/task` with `{text}` starts a task with the service defaults.
+  It also accepts `model`, `web_search`, `max_calls`, and `max_cost_usd`.
+  Choose a model from `task_options.models`. Use a positive call limit and a positive
+  cost limit in US dollars. Both must be at or below the limits from `task_options`.
+  Search defaults to off. Turn it on only for a model with `web_search: true`.
+  Agent state stores the selected values in `run_options`. These values stay with the
+  task when it resumes or continues. Assigned workers inherit the search permission
+  and the per-agent limits.
 - `POST /api/agents/{id}/message` with `{text}` sends a protected user message.
   Current assigned workers receive the correction too. A completed task can continue
   under its existing limits. A paused or cancelled task stays stopped.
@@ -49,13 +62,37 @@ Agent states: `idle`, `thinking`, `reading`, `writing`, `running`, `editing_cont
 
 Agent messages have `{role: "user"|"assistant", text, time}`.
 Agent state also includes `parent`, `run_id`, and `root_run_id` for work ownership.
-`team.assigned` events include a `target` agent ID and assigned task text.
-`agent.observation` events retain the sender ID, task identity, and observation text.
+`team.assigned` events use the assigning agent ID and include `target`, `task`,
+`run_id` for the assigning agent, and `target_run_id` for the recipient.
+`agent.observation` events use the recipient agent ID and include `sender`, `text`,
+`root_run_id`, `sender_run_id`, and `run_id` for the recipient. A run ID can be null
+if an agent has no run. A worker's completion notice includes `result_excerpt`.
 `agent.woken` records a continuation within the same run. `team.waiting` records a held
 final result. These events describe actual agent activity.
 The `workspace.read`, `workspace.write`, `shared.read`, and `shared.write` events draw
 links between the agent and the central workspace. `context.edited` changes the agent pulse.
+Live assignments and observations draw links between the two agents. The workbench checks
+both run IDs before it draws a link.
 Do not invent costs or task results in the interface. All failures have visible error text.
 
 Shared notes retain the source `run_id`. A user note or an older note can have a null
 run ID. Model tools use the recorded run ID to import evidence after agent reuse.
+
+## Evidence in activity events
+
+The following events identify the agent and include its run ID in the payload.
+Use the event ID to order previews. A preview is a literal excerpt. An empty
+string means the text at that position was empty.
+
+| Event | Evidence |
+|---|---|
+| `tool.completed` | Tool name, call ID, optional file path, artifact reference, and the first 2,000 characters of its result. |
+| `context.edited` | Accepted revision, estimated tokens, and up to 480 characters each from the old and new working text near the first change. |
+| `model.request` | Request ID, requested model, working revision, and up to 480 characters of working text. The preview shows the latest accepted edit when its exact text appears in the request. |
+| `web.search` | Request ID, provider action and status when available, query excerpts, sources, and citations. The provider reports this evidence with its reply. The `citations` action contains only citations. |
+
+A request, edit, or publication with a verified text or URL match includes
+`source_event_id` and `source_match`. These fields identify the earlier event and
+the type of match, either `exact_excerpt` or `url`. Matches use records from the
+same run. A state snapshot includes the latest evidence of each type for each
+current run, even when the event is older than the recent activity list.

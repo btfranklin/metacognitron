@@ -3,6 +3,7 @@
 import asyncio
 import json
 from contextlib import asynccontextmanager
+from decimal import Decimal
 from typing import Any
 from urllib.parse import urlparse
 
@@ -30,6 +31,13 @@ class AgentBody(Body):
 
 class TextBody(Body):
     text: str = Field(min_length=1, max_length=24000)
+
+
+class TaskBody(TextBody):
+    model: str | None = Field(default=None, min_length=1, max_length=200)
+    web_search: bool = False
+    max_calls: int | None = Field(default=None, ge=1, strict=True)
+    max_cost_usd: Decimal | None = Field(default=None, gt=0)
 
 
 class ControlBody(Body):
@@ -115,8 +123,15 @@ def create_app(
         return swarm.create_agent(body.name, body.role)
 
     @app.post("/api/agents/{agent_id}/task")
-    async def task(agent_id: str, body: TextBody):
-        swarm.start_task(agent_id, body.text)
+    async def task(agent_id: str, body: TaskBody):
+        swarm.start_task(
+            agent_id,
+            body.text,
+            model=body.model,
+            web_search=body.web_search,
+            max_calls=body.max_calls,
+            max_cost_usd=body.max_cost_usd,
+        )
         return swarm.get_agent(agent_id)
 
     @app.post("/api/agents/{agent_id}/message")

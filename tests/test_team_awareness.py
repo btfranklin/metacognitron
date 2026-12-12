@@ -127,6 +127,14 @@ async def test_idle_peer_observation_survives_assignment(tmp_path):
     await asyncio.wait_for(coordinator_entered.wait(), 5)
     swarm.assign_task(coordinator["id"], peer["id"], "Inspect one module")
     await asyncio.wait_for(swarm.jobs[peer["id"]], 5)
+    assigned = next(event for event in swarm.records.events() if event["kind"] == "team.assigned")
+    assert assigned["agent_id"] == coordinator["id"]
+    assert assigned["payload"] == {
+        "target": peer["id"],
+        "task": "Inspect one module",
+        "run_id": coordinator["run_id"],
+        "target_run_id": peer["run_id"],
+    }
     finish_coordinator.set()
     await asyncio.wait_for(swarm.jobs[coordinator["id"]], 5)
     await swarm.close()
@@ -167,6 +175,15 @@ async def test_same_task_message_wakes_completed_peer_in_existing_run(tmp_path):
     swarm.send_peer_observation(peer["id"], "same-task observation 62485", sender=coordinator["id"])
     await asyncio.wait_for(peer_woke.wait(), 5)
     await asyncio.wait_for(swarm.jobs[peer["id"]], 5)
+    observed = next(
+        event for event in swarm.records.events()
+        if event["kind"] == "agent.observation"
+        and event["payload"]["text"] == "same-task observation 62485"
+    )
+    assert observed["agent_id"] == peer["id"]
+    assert observed["payload"]["sender"] == coordinator["id"]
+    assert observed["payload"]["sender_run_id"] == coordinator["run_id"]
+    assert observed["payload"]["run_id"] == old_run_id
 
     assert peer["status"] == "completed"
     assert peer["run_id"] == old_run_id

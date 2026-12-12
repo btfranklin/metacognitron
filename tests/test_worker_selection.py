@@ -277,6 +277,8 @@ async def test_default_models_have_profiles_prices_and_provider_routes(tmp_path)
     try:
         ledger = ExpenseLedger(tmp_path / "expenses.jsonl")
         assert set(load_profiles(routes)) == set(routes.candidates) == set(WORKER_CONTEXT)
+        assert "openai/gpt-6.3-astra" in routes.candidates
+        assert "openai/gpt-6.2-astra" not in routes.candidates
         for model in routes.candidates:
             provider = model.split("/", 1)[0]
             expected = provider if provider in {"openai", "google"} else "openrouter"
