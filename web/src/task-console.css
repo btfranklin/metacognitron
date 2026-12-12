@@ -1,5 +1,6 @@
 #app { --task-console-width: clamp(390px, 33vw, 490px); }
 
+#app:has(.dialog[data-layout=task][open]) #scene-start { display: none; }
 .dialog[data-layout=task] {
   --console-gutter: clamp(16px, 1.8vw, 27px);
   inset: 73px 18px auto auto;

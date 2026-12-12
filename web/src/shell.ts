@@ -31,6 +31,19 @@ export const shell = `
 <div class="error-banner" id="error-banner" role="alert"><span id="error-text"></span><button class="dismiss-error" data-action="dismiss-error" aria-label="Dismiss error">${icon('close')}</button></div>
 <main class="workbench" aria-label="Agent swarm workbench">
   <div class="observatory">
+    <section class="scene-start" id="scene-start" aria-label="Start workbench" hidden>
+      <div class="project-draft">
+        <textarea id="first-task" rows="2" aria-label="Project task" placeholder="What should the agents work on?"></textarea>
+        <p id="first-step"></p>
+        <p id="provider-help" hidden>Set a provider key in <code>.env</code> and restart the workbench to run a task.</p>
+      </div>
+      <div class="scene-start-actions">
+        <button class="button" data-action="create-team">${icon('nodes')} Create team</button>
+        <button class="button secondary" data-action="create-agent">${icon('plus')} New agent</button>
+        <button class="button secondary" data-action="workspace">${icon('settings')} Choose workspace</button>
+      </div>
+      <button class="button" id="review-task" data-action="task">${icon('edit')} Review task</button>
+    </section>
     <div id="mission" hidden>
       <button id="mission-title" popovertarget="mission-list"><span></span><i aria-hidden="true">⌄</i></button>
       <span id="alerts"></span>
@@ -45,14 +58,6 @@ export const shell = `
         <button class="instrument" data-action="toggle-inspector" aria-controls="agent-inspector" aria-label="Agent details" aria-pressed="true" title="Agent details">${icon('inspector')}</button>
       </div>
       <canvas class="scene-canvas" id="scene" tabindex="0" aria-label="Interactive 3D scene. Drag horizontally or use Left and Right arrow keys to rotate. Shift-drag to pan. Use the wheel to zoom."></canvas>
-      <section class="scene-start" id="scene-start" aria-label="Start workbench" hidden>
-        <div class="scene-start-actions">
-          <button class="button" data-action="create-agent">${icon('plus')} New agent</button>
-          <button class="button secondary" data-action="create-team">${icon('nodes')} Create team</button>
-          <button class="button secondary" data-action="workspace">${icon('settings')} Choose workspace</button>
-        </div>
-        <p id="provider-help" hidden>Set a provider key in <code>.env</code> and restart the workbench to run a task.</p>
-      </section>
       <div class="scene-empty" id="scene-empty"><div class="scene-empty-card"><div class="scene-empty-title" id="scene-empty-title"></div><div id="fallback-agents"></div></div></div>
       <button id="evidence-focus" aria-pressed="false" disabled>Cross-section</button>
     </section>

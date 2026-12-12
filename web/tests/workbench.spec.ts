@@ -41,16 +41,51 @@ const test = base.extend<{ server: string; emptyWorkbench: boolean; reader: bool
   },
 });
 
+test.describe('task links', () => {
+  test.use({ emptyWorkbench: true, reader: true });
+
+  test('a task link opens an editable draft and waits for Start task to create the team', async ({ page, server, request }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.setViewportSize({ width: 375, height: 720 });
+    const task = 'Build a full working simulation of the Antikythera mechanism';
+    await page.goto(`${server}/?task=${encodeURIComponent(task)}&keep=1#orbit`);
+    const dialog = page.getByRole('dialog', { name: 'New task' });
+    const field = dialog.getByLabel('Task', { exact: true });
+    const start = dialog.getByRole('button', { name: 'Start task' });
+    await expect(field).toHaveValue(task);
+    await expect(start).toBeInViewport({ ratio: 1 });
+    const before = await (await request.get(`${server}/api/state`)).json();
+    expect(before.agents).toHaveLength(0);
+    expect(before.missions).toHaveLength(0);
+    expect(before.expenses.calls).toBe(0);
+    await field.fill('Check the collision rule');
+    await start.click();
+    await expect(page.locator('#progress')).toHaveText('Checked the rule.');
+    await expect(page).toHaveURL(`${server}/?keep=1#orbit`);
+    const after = await (await request.get(`${server}/api/state`)).json();
+    expect(after.agents.map((a: { name: string }) => a.name)).toEqual(['Atlas', 'Sage', 'Relay']);
+    expect(after.agents[0].task).toBe('Check the collision rule');
+    expect(after.missions).toHaveLength(1);
+    await page.reload();
+    await expect(page.locator('#progress')).toHaveText('Checked the rule.');
+    await expect(page.getByRole('dialog')).toBeHidden();
+    await expect(page.getByRole('region', { name: 'Start workbench' })).toBeHidden();
+  });
+});
+
 test.describe('empty workbench', () => {
   test.use({ emptyWorkbench: true });
 
-  test('the launch console gives way to the inspector after the first agent joins', async ({ page, server }) => {
+  test('the blank launch form keeps a typed draft when the first agent joins', async ({ page, server }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await page.goto(server);
     const launch = page.getByRole('region', { name: 'Start workbench' });
     const inspector = page.getByRole('complementary', { name: 'Agent details and activity' });
     await expect(launch.getByRole('button', { name: 'Create team', exact: true })).toBeVisible();
     await expect(inspector).toBeHidden();
+    const project = launch.getByLabel('Project task');
+    await expect(project).toHaveValue('');
+    await project.fill('Inspect the workspace');
     await launch.getByRole('button', { name: 'Choose workspace' }).click();
     await expect(page.getByRole('dialog', { name: 'Workspace settings' })).toBeVisible();
     await page.keyboard.press('Escape');
@@ -59,7 +94,9 @@ test.describe('empty workbench', () => {
     await dialog.getByLabel('Name', { exact: true }).fill('Iris');
     await dialog.getByLabel('Role', { exact: true }).fill('Researcher');
     await dialog.getByRole('button', { name: 'Create agent', exact: true }).click();
-    await expect(launch).toBeHidden();
+    await expect(launch.getByRole('button', { name: 'Create team' })).toBeHidden();
+    await expect(project).toHaveValue('Inspect the workspace');
+    await expect(launch.getByRole('button', { name: 'Review task' })).toBeDisabled();
     await page.getByRole('button', { name: 'Team', exact: true }).click();
     await expect(page.getByRole('option', { name: /Iris/ })).toHaveAttribute('aria-selected', 'true');
     await expect(inspector.getByRole('heading', { name: 'Iris', exact: true })).toBeVisible();
@@ -273,6 +310,31 @@ test('the task form sends the chosen model, hosted search, and lower run limits'
 
 test.describe('offline mission', () => {
   test.use({ reader: true });
+
+  test('a task link uses an existing agent and treats the URL as plain text', async ({ page, server, request }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const text = 'Check C++ & π #1\n</textarea><button>Injected</button> 100%';
+    const params = new URLSearchParams({ task: text, web_search: 'true', start: 'true' });
+    await page.goto(`${server}/?${params}`);
+    const form = page.getByRole('dialog', { name: 'Assign task · Vega' });
+    const field = form.getByLabel('Task', { exact: true });
+    await expect(field).toHaveValue(text);
+    await expect(form.getByRole('button', { name: 'Injected' })).toHaveCount(0);
+    await field.fill('Check the collision rule');
+    await page.keyboard.press('Escape');
+    const project = page.getByLabel('Project task');
+    await expect(project).toHaveValue('Check the collision rule');
+    await page.getByRole('button', { name: 'Review task' }).click();
+    await expect(field).toHaveValue('Check the collision rule');
+    const sent = page.waitForRequest(req => req.method() === 'POST' && req.url().endsWith('/task'));
+    await form.getByRole('button', { name: 'Start task' }).click();
+    expect((await sent).postDataJSON()).toMatchObject({ text: 'Check the collision rule', web_search: false });
+    await expect(page.locator('#progress')).toHaveText('Checked the rule.');
+    expect((await (await request.get(`${server}/api/state`)).json()).agents).toHaveLength(1);
+    await page.getByRole('button', { name: 'Assign task', exact: true }).click();
+    await expect(field).toHaveValue('');
+  });
+
   test('a live run links a context change to a real file and the following request', async ({ page, server, request }) => {
     await page.emulateMedia({ reducedMotion:'reduce' });
     await page.goto(server);

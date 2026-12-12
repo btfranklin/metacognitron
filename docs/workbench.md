@@ -36,6 +36,18 @@ supported route. When the provider reports a completed action or returns citatio
 a light pulse goes from the teal gateway to the agent. Select a recorded source
 at the gateway to open its page. The expense log includes the search charge.
 
+## Open a task link
+
+[Open the workbench](http://127.0.0.1:8765/) to write your own task. To prepare a demo,
+add `?task=` and the URL-encoded assignment. For example, open the
+[Antikythera simulation](http://127.0.0.1:8765/?task=Build%20a%20full%20working%20simulation%20of%20the%20Antikythera%20mechanism)
+or [write a short story](http://127.0.0.1:8765/?task=Write%20a%20short%20story%20about%20a%20radio%20operator%20who%20receives%20tomorrow%27s%20news.).
+
+Review or edit the task, check the agent and run limits, then select **Start task**.
+If there are no agents, this creates the default team and assigns the task to Atlas.
+The link supplies only the task text. All links use the same workspace and saved
+history. Keep private information out of URLs because browsers and servers can log them.
+
 ## Follow a mission
 
 **Orbit** shows one assignment and its workers. Select the task title to change

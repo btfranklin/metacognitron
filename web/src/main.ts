@@ -34,6 +34,9 @@ const root = $('#app');
 const mutations = new MutationJournal();
 
 root.innerHTML = shell;
+const taskDraft = $<HTMLTextAreaElement>('#first-task');
+taskDraft.value = new URLSearchParams(location.search).get('task') ?? '';
+let showLinkedTask = Boolean(taskDraft.value.trim());
 
 let state: SwarmState | null = null;
 let selectedId = localStorage.getItem('metacognitron.agent');
@@ -212,8 +215,20 @@ function render(): void {
   const webglUnavailable = scene.isUnavailable();
   $('.workbench').dataset.empty = String(noAgents);
   syncInspector();
-  $('#scene-start').hidden = !noAgents;
-  $('#provider-help').hidden = state.provider_ready;
+  const firstProject = state.missions?.length === 0;
+  $('#scene-start').hidden = !firstProject;
+  if (firstProject) {
+    const lead = selectedAgent();
+    $('.scene-start-actions').hidden = !noAgents;
+    const review = $<HTMLButtonElement>('#review-task');
+    review.hidden = !lead;
+    review.disabled = !state.provider_ready;
+    review.dataset.agentId = lead?.id ?? '';
+    $('#first-step').textContent = lead
+      ? `${lead.name} will receive this task. You can edit it before you start.`
+      : 'Create a team or add one agent to get started.';
+    $('#provider-help').hidden = state.provider_ready;
+  }
   $('#scene-empty').dataset.visible = String(webglUnavailable && !noAgents);
   $('#scene-empty-title').textContent = webglUnavailable ? '3D view unavailable' : '';
   scene.updateAgents(agents);
@@ -234,7 +249,7 @@ function render(): void {
     aria-selected="${a.id===selectedId}" aria-current="${a.id===selectedId}" data-agent="${escapeHtml(a.id)}">
     <i class="status-led" style="--status-color:${statusColor[a.status]}"></i><span class="agent-row-name">${escapeHtml(a.name)}
     <span class="agent-row-role">${escapeHtml(a.role)} · ${escapeHtml(prettyState(a.status))}</span></span></button>`).join(''));
-  $('#mission').hidden = noAgents;
+  $('#mission').hidden = noAgents || firstProject;
   const title = current?.task || agents[0]?.task || 'Your team';
   $('#mission-title span').textContent = short(title,90);
   $('#mission-title').title = title;
@@ -264,6 +279,12 @@ function render(): void {
   history.update(names,colors,state.events);
   syncWorkbenchNavigation();
   renderInspector();
+
+  if (showLinkedTask) {
+    showLinkedTask = false;
+    const available = state.agents.filter(a => ['idle', 'completed', 'cancelled', 'error'].includes(a.status));
+    openTask(available.find(a => a.id === selectedId) ?? available.find(a => a.status === 'idle') ?? available[0]);
+  }
 }
 
 const rendered = new WeakMap<HTMLElement,string>();
@@ -609,29 +630,41 @@ function openCreateAgent(): void {
   });
 }
 
+const defaultTeam = [
+  { name: 'Atlas', role: 'Builder' },
+  { name: 'Sage', role: 'Researcher' },
+  { name: 'Relay', role: 'Reviewer' },
+];
+
+async function createTeam(team: typeof defaultTeam): Promise<Agent> {
+  const members: Agent[] = [];
+  for (const agent of team) {
+    members.push(await api<Agent>('/api/agents', { method: 'POST', body: JSON.stringify(agent) }));
+  }
+  return members[0];
+}
+
 function openCreateTeam(): void {
-  const defaults = [
-    { name: 'Atlas', role: 'Builder' },
-    { name: 'Sage', role: 'Researcher' },
-    { name: 'Relay', role: 'Reviewer' },
-  ];
   const fields = `
     <p class="dialog-copy">
-      ${defaults.map((agent) => `<strong>${agent.name}</strong> · ${agent.role}`).join('<br>')}
+      ${defaultTeam.map((agent) => `<strong>${agent.name}</strong> · ${agent.role}`).join('<br>')}
     </p>`;
   openDialog('Create team', '', fields, 'Create team', async () => {
-    if (!state) throw new Error('The API state is not available.');
-    for (const agent of defaults) {
-      await api('/api/agents', { method: 'POST', body: JSON.stringify(agent) });
-    }
+    const lead = await createTeam(defaultTeam);
     await loadState();
-    const created = state.agents.find(a=>!a.run_id);
-    if (created) selectAgent(created.id);
+    selectAgent(lead.id);
   });
 }
 
-function openTask(agent: Agent): void {
-  const options = state?.task_options;
+function openTask(agent?: Agent): void {
+  if (!state) return;
+  const options = state.task_options;
+  const team = defaultTeam.slice(0, state.limits.max_agents);
+  const unavailable = !state.provider_ready ? 'Set a provider key in .env and restart the workbench.'
+    : !agent && state.agents.length ? 'All agents are busy. Wait for an agent to finish.' : '';
+  const title = agent ? `Assign task · ${agent.name}` : 'New task';
+  const names = new Intl.ListFormat('en').format(team.map(a => a.name));
+  const description = unavailable || (agent ? '' : `Starting creates ${names}. Atlas receives the task.`);
   const routeNames: Record<string, string> = { openai: 'OpenAI', google: 'Google', openrouter: 'OpenRouter' };
   const modelOptions = options?.models.map(({ id }) => {
     const name = id === 'openrouter/auto-code' ? 'Auto Code' : id;
@@ -664,23 +697,40 @@ function openTask(agent: Agent): void {
     </details>` : '';
   const fields = `<div class="task-entry">${textField('text', 'Task', 'Describe the work and expected result.', '', true, true)}</div>
     ${controls ? `<div class="task-controls">${controls}</div>` : ''}`;
-  openDialog(`Assign task · ${agent.name}`, '', fields, 'Start task', async (data) => {
+  openDialog(title, description, fields, 'Start task', async (data) => {
+    const text = String(data.get('text') ?? '').trim();
+    if (unavailable) throw new Error(unavailable);
+    if (!text || text.length > 24000) throw new Error('Use task text from 1 to 24000 characters.');
+    if (!agent) {
+      if (state?.agents.length) throw new Error('The team changed. Close the form and select an agent.');
+      agent = await createTeam(team);
+    }
     const model = data.get('model');
     const maxCalls = data.get('max_calls');
     const maxCost = data.get('max_cost_usd');
     await api(`/api/agents/${encodeURIComponent(agent.id)}/task`, {
       method: 'POST',
       body: JSON.stringify({
-        text: String(data.get('text') ?? '').trim(),
+        text,
         ...(model && { model }),
         web_search: data.has('web_search'),
         ...(maxCalls && { max_calls: Number(maxCalls) }),
         ...(maxCost && { max_cost_usd: maxCost }),
       }),
     });
+    taskDraft.value = '';
+    const url = new URL(location.href);
+    if (url.searchParams.has('task')) {
+      url.searchParams.delete('task');
+      window.history.replaceState(window.history.state, '', url);
+    }
     await loadState();
     selectAgent(agent.id);
   }, 'task');
+  const field = $<HTMLTextAreaElement>('#dialog textarea[name="text"]');
+  field.value = taskDraft.value;
+  if (!state.missions?.length) field.oninput = () => { taskDraft.value = field.value; };
+  $<HTMLButtonElement>('#dialog-submit').disabled = Boolean(unavailable);
   if (!modelOptions || !options) return;
   const model = $<HTMLSelectElement>('#task-model');
   const search = $<HTMLInputElement>('#task-search');

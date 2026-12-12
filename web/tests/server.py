@@ -42,7 +42,8 @@ with TemporaryDirectory(prefix="metacognitron-browser-") as directory:
     app = create_app(settings, reader, use_configured_provider=False)
     if reader:
         (settings.workspace / "rules.txt").write_text("Touching a wall ends the game.")
-        app.state.swarm.create_agent("Vega", "Builder")
+        if "--empty" not in sys.argv:
+            app.state.swarm.create_agent("Vega", "Builder")
     elif "--empty" not in sys.argv:
         swarm = app.state.swarm
         agent = swarm.create_agent("Atlas", "Builder")
