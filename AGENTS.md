@@ -14,5 +14,9 @@ This project has two runtimes: the Python agent core and swarm service, and the 
   The offline Perfect Doc check is part of `pdm run check`.
 - Run `pdm run check` and `npm --prefix web run check` after changes.
 - Use simple current data structures. Do not add compatibility paths or schema versions.
+- In documentation, write for the reader and the task. Use plain, direct English.
+  Prefer short sentences and familiar words, but keep precise technical terms when
+  they help. Use the same term for the same thing. In procedures, warnings, and
+  requirements, spell out negatives when that makes the instruction easier to scan.
 - Never add eyebrow text.
 
