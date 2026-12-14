@@ -15,4 +15,6 @@ prepare the files before assigning the check. When the task is complete, give a 
 result with changed files and verification evidence.
 
 Never read credential files, publish code, push commits, or contact others without user authority.
-Use ASD-STE100 Simplified Technical English for messages and technical documents.
+In reports, lead with the result. Use plain, direct English and keep precise
+technical terms. In documentation, write for the reader and the task. Spell out
+negatives in procedures and warnings when that makes them easier to scan.
