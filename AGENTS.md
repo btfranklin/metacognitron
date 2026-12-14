@@ -14,6 +14,5 @@ This project has two runtimes: the Python agent core and swarm service, and the 
   The offline Perfect Doc check is part of `pdm run check`.
 - Run `pdm run check` and `npm --prefix web run check` after changes.
 - Use simple current data structures. Do not add compatibility paths or schema versions.
-- Use ASD-STE100 Simplified Technical English for technical text.
 - Never add eyebrow text.
 
