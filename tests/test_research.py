@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import time
 from decimal import Decimal
 from importlib.resources import files
 from types import SimpleNamespace
@@ -425,18 +426,69 @@ async def test_phase_cost_and_deadline_diagnostics(tmp_path):
         team.lead = team.create_agent("Lead", "Coordinator")["id"]
         await team.phase_run(1, "First", {})
         engine = team.engines[team.lead]
-        team.reserved_usd = Decimal("0.10")
-        team.settings.swarm_budget = Decimal("0.101")
+        team.reserved_usd = Decimal("0.0001")
+        team.settings.swarm_budget = Decimal("0.001")
+        engine.done = False
         with pytest.raises(RunLimitError, match="Phase allowance"):
-            engine._request(dispatch=True)
+            await engine.step()
         team.deadline = 0
         with pytest.raises(RunLimitError, match="Phase allowance"):
             engine.provider.check_phase()
         events = [json.loads(t) for t in (tmp_path / "timeline.jsonl").read_text().splitlines()]
         cost, deadline = [e["payload"] for e in events if e["kind"] == "phase_limit"]
-        assert cost["constraint"] == "cost" and Decimal(cost["reserved_usd"]) == Decimal("0.10")
+        assert cost["constraint"] == "cost" and Decimal(cost["reserved_usd"]) == Decimal("0.0001")
         assert Decimal(cost["shortfall_usd"]) > 0
         assert deadline["constraint"] == "time" and deadline["seconds_remaining"] < 0
         assert team.dispatched == 1
+    finally:
+        await team.close()
+
+
+@pytest.mark.parametrize("case", ["resume", "calls", "time", "summary"])
+async def test_trial_waits_without_spending_phase_calls(tmp_path, case):
+    source = Fake()
+    team = TrialTeam(tmp_path, row("G" if case == "summary" else "H"), "", source)
+    try:
+        team.lead = team.create_agent("Lead", "Coordinator")["id"]
+        await team.phase_run(1, "First", {})
+        engine = team.engines[team.lead]
+        engine.done = False
+        engine.result = None
+        if case == "summary":
+            engine.context.working = " words" * 19900
+            engine._token_count = lambda x: len(json.dumps(x).split())
+        team.settings.swarm_budget = Decimal("0.5")
+        async with engine.provider.reserve(Decimal("0.499")):
+            if case == "time":
+                team.deadline = time.monotonic() + 0.2
+            step = asyncio.create_task(engine.step())
+            async with asyncio.timeout(5):
+                while not team.budget_waiters and not step.done():
+                    await asyncio.sleep(0)
+            assert team.budget_waiters
+            if case == "calls":
+                team.call_cap = team.dispatched
+            if case == "time":
+                with pytest.raises(RunLimitError, match="Phase allowance"):
+                    await step
+        if case != "time":
+            assert await step is None and not engine.done
+        assert engine.calls_used == team.dispatched == len(source.requests) == 1
+        assert not team.budget_waiters and not team.reserved_usd
+        if case == "calls":
+            with pytest.raises(RunLimitError, match="Phase allowance"):
+                await engine.step()
+        elif case != "time":
+            if case == "summary":
+                assert engine.summary.last_attempted_text is None
+            await engine.step()
+            assert engine.done and not engine.stop_reason
+            assert team.dispatched == len(source.requests) == 2 + (case == "summary")
+            assert sum(not r.tools for r in source.requests) == (case == "summary")
+        events = [json.loads(t) for t in (tmp_path / "timeline.jsonl").read_text().splitlines()]
+        waits = [e["kind"] for e in events if e["kind"].startswith("budget_wait")]
+        assert waits == ["budget_wait", "budget_wait_ended"]
+        limits = [e["payload"]["constraint"] for e in events if e["kind"] == "phase_limit"]
+        assert limits == ([case] if case in ("time", "calls") else [])
     finally:
         await team.close()

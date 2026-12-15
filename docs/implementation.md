@@ -195,7 +195,11 @@ This keeps old evidence accessible after the author starts a new task. Existing 
 with no recorded run retain a null source; the host does not invent one.
 
 Past tasks do not become corrections for a new assignment. Concurrent calls reserve
-conservative estimated costs.
+conservative estimated costs. If a turn cannot afford even its minimum reply, it
+waits only when the run can pay and settling pending team charges could free enough
+funds. A release wakes waiting agents to process new messages, rebuild the request
+and recheck the limits. Waiting counts toward active time and consumes no call.
+Pause and cancellation interrupt the wait. An unknown charge blocks further spending.
 
 The artifact dialog owns its page cursor and request lifetime. It uses the server's
 `next_offset`, measured in Unicode code points, and `eof` flag. Closing the dialog

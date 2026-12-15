@@ -43,6 +43,20 @@ class TrialProvider(BudgetedProvider):
         ))
         raise RunLimitError("Phase allowance reached")
 
+    async def wait_for_budget(self, required: Decimal) -> bool:
+        self.check_phase()
+        timer = asyncio.timeout(self.swarm.deadline - time.monotonic())
+        try:
+            async with timer:
+                if await super().wait_for_budget(required):
+                    return True
+        except TimeoutError:
+            if not timer.expired():
+                raise
+        # Record only terminal phase limits. An ordinary wake starts a fresh turn.
+        self.check_phase(required)
+        return False
+
     async def complete(self, request):
         s = self.swarm
         amount, _ = self.reservation(request)
@@ -93,18 +107,6 @@ class TrialEngine(Engine):
             seconds = min(seconds, team.deadline - time.monotonic())
         return calls, seconds
 
-    def _check_limits(self, request, *, inform=False):
-        try:
-            return super()._check_limits(request, inform=inform)
-        except RunLimitError as exc:
-            if (
-                isinstance(self.provider, TrialProvider)
-                and exc.scope == "team"
-                and exc.required_usd is not None
-            ):
-                self.provider.check_phase(exc.required_usd)
-            raise
-
     async def _step(self):
         provider = self.provider
         if isinstance(provider, TrialProvider):
@@ -113,7 +115,12 @@ class TrialEngine(Engine):
             used = self.request_token_estimate() - self.limits.output_tokens
             if used >= (self.limits.context_tokens - self.limits.output_tokens) * 0.75:
                 await self._fold_tail()
-                await self.summary.before_step(self)
+                try:
+                    await self.summary.before_step(self)
+                except RunLimitError as exc:
+                    if await self._defer_for_budget(exc):
+                        return None
+                    raise
                 if self.done:
                     return None
         return await super()._step()

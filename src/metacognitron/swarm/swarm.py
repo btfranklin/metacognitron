@@ -69,6 +69,7 @@ class Swarm:
         self.queues: set[asyncio.Queue[dict[str, Any]]] = set()
         self.workspace_lock = asyncio.Lock()
         self.budget_lock = asyncio.Lock()
+        self.budget_waiters: dict[str, asyncio.Event] = {}
         self.delegation_lock = asyncio.Lock()
         self.reserved_usd = Decimal("0")
         self.closing = False
@@ -740,6 +741,8 @@ class Swarm:
             if job is None or job.done():
                 raise ValueError("This agent has no running task.")
             self.pause_signals[agent_id].clear()
+            if waiting := self.budget_waiters.get(agent["run_id"]):
+                waiting.set()
             agent["status"] = "paused"
             agent["activity"] = "Pause requested. Current action will finish."
         elif action == "resume":

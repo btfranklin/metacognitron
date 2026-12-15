@@ -88,6 +88,8 @@ function compare(){
  body+='<p>Estimated input · peak '+high+' tokens</p><svg viewBox="0 0 480 84"><path d="M0 80 H480" stroke="#465864"/><polyline fill="none" stroke="var(--tone)" stroke-width="2" points="'+samples.map((e,i)=>[4+470*i/Math.max(1,samples.length-1),80-76*(e.payload.estimated_input||0)/high].join(',')).join(' ')+'"/></svg>'
  }
  if(view==='Activity'){
+ const waits=events.filter(e=>e.kind==='budget_wait'||e.kind==='budget_wait_ended')
+ if(waits.length) body+='<p>Waiting for team charges</p>'+dump(waits)
  const limits=events.filter(e=>e.kind==='phase_limit')
  if(limits.length) body+='<p>Phase limits reached</p>'+dump(limits.map(e=>({phase:e.phase,agent:e.agent,...e.payload})))
  body+='<p>'+r.repeats+' repeated actions · '+r.verification_calls+' possible checks · '+r.regressions+' regressions · '+r.overlap_seconds+' s overlap</p>'

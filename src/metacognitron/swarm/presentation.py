@@ -136,7 +136,9 @@ def engine_event(
     engine = swarm.engines.get(agent_id)
     if not engine or engine.run_id != run_id:
         return
-    if kind == "model_request":
+    if kind == "budget_wait":
+        swarm.set_activity(agent_id, "thinking", "Waiting for pending team charges")
+    elif kind == "model_request":
         swarm.set_activity(agent_id, "thinking", "Model is working")
         excerpt = engine.context.working[:480]
         evidence = {}

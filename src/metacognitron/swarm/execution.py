@@ -42,6 +42,9 @@ async def execute_assignment(swarm: Swarm, owner: Agent, engine: Engine) -> RunR
             await engine.checkpoint()
             swarm.records.save_agent(owner)
             swarm.publish()
+            # Give woken assignments a chance to reserve before this agent starts again.
+            if swarm.budget_waiters and not engine.done:
+                await asyncio.sleep(0)
             if reply is not None and not reply.calls and not engine.done:
                 swarm.set_activity(agent_id, "sharing", "Waiting for assigned agents")
                 jobs = [

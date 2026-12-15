@@ -71,7 +71,10 @@ pdm run research plan --pilot-model gpt-6.2-sol --profiles D H
 
 Each phase shows agents the remaining shared allowance. The Activity view and
 `phase_limit` events distinguish call, time and cost limits. Cost events show
-the required reserve, funds already reserved and the shortfall. A subset
+the required reserve, funds already reserved and the shortfall. The timeline pairs
+`budget_wait` with `budget_wait_ended` when a turn waits for a pending charge.
+The phase clock continues during a wait. Each retry checks the shared call and
+cost allowances again before dispatch. A subset
 cannot support the full eight-profile analysis. Compare its individual results.
 
 Review the output of `pdm run research plan` and the offline results before spending money. A live command requires `--allow-paid`, a sufficient `--max-usd` and `--qualification` with the matching completed offline directory. The limit applies to one invocation. Prices use the repository rate table. Verify model availability and rates before paid work. Actual invoices can differ. The harness stops on unknown charges, unexpected model identity or infrastructure failure. Preserve the stopped campaign. Do not repeat an uncertain action.

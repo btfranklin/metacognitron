@@ -394,7 +394,6 @@ class _ThresholdSummarizer:
             return
         if source == self.last_attempted_text:
             return
-        self.last_attempted_text = source
         request = ModelRequest(
             instructions=self.prompt,
             input=[{"role": "user", "content": source}],
@@ -405,11 +404,15 @@ class _ThresholdSummarizer:
         try:
             request = engine._check_limits(request)
         except RunLimitError as exc:
+            if exc.scope == "team":
+                # The team scheduler can wait without consuming the summary attempt.
+                raise
             engine.done = True
             engine.stop_reason = str(exc)
             await engine._emit("run_stopped", {"reason": engine.stop_reason})
             return
 
+        self.last_attempted_text = source
         engine.calls_used += 1
         request_id = f"{engine.run_id}:{engine.calls_used}"
         engine._record_event(

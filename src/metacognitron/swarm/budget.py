@@ -1,5 +1,6 @@
 """Reserve the cost of each provider request against the team and the run."""
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from decimal import Decimal
@@ -32,14 +33,40 @@ class BudgetedProvider:
             self.swarm.settings.swarm_budget - Decimal(total["total_usd"]) - self.swarm.reserved_usd
         )
 
-    def available_budget(self) -> Decimal:
-        available = self.swarm_budget()
+    def _run_budget(self) -> Decimal:
         run = self.swarm.ledger.summary(run_id=self.run_id)
         engine = self.swarm.engines.get(self.agent_id)
         cap = self.swarm.settings.agent_budget
         if engine and engine.run_id == self.run_id:
             cap = min(cap, engine.limits.max_cost_usd)
-        return min(available, cap - Decimal(run["total_usd"]))
+        return cap - Decimal(run["total_usd"])
+
+    def available_budget(self) -> Decimal:
+        return min(self.swarm_budget(), self._run_budget())
+
+    async def wait_for_budget(self, required: Decimal) -> bool:
+        """Wait for one settlement, then let the scheduler rebuild and reprice the turn."""
+        swarm = self.swarm
+        async with swarm.budget_lock:
+            available = self.swarm_budget()
+            if required > min(self._run_budget(), available + swarm.reserved_usd):
+                return False
+            if required <= available:
+                return True
+            # Register under the same lock as release so a wakeup cannot be missed.
+            wake = asyncio.Event()
+            engine = swarm.engines[self.agent_id]
+            swarm.budget_waiters[self.run_id] = wake
+        try:
+            engine._record_event("budget_wait", {
+                "required_usd": str(required), "available_usd": str(available),
+                "reserved_usd": str(swarm.reserved_usd),
+            })
+            await wake.wait()
+            return True
+        finally:
+            swarm.budget_waiters.pop(self.run_id, None)
+            engine._record_event("budget_wait_ended", {"woken": wake.is_set()})
 
     @asynccontextmanager
     async def reserve(self, amount: Decimal, search: Decimal = Decimal("0")):
@@ -54,6 +81,8 @@ class BudgetedProvider:
         finally:
             async with self.swarm.budget_lock:
                 self.swarm.reserved_usd -= amount
+                for waiter in self.swarm.budget_waiters.values():
+                    waiter.set()
 
     def reservation(self, request: ModelRequest) -> tuple[Decimal, Decimal]:
         """Return the maximum charge and the part reserved for hosted search."""

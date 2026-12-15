@@ -499,6 +499,13 @@ class Engine:
             self.stop_reason = str(error)
         self._record_event("run_stopped", {"reason": self.stop_reason})
 
+    async def _defer_for_budget(self, error: RunLimitError) -> bool:
+        """Only a failed preflight can wait. No provider request has been recorded."""
+        if error.scope != "team" or error.required_usd is None:
+            return False
+        wait = getattr(self.provider, "wait_for_budget", None)
+        return bool(wait and await wait(error.required_usd))
+
     async def _step(self) -> ModelReply | None:
         request_id = f"{self.run_id}:{self.calls_used + 1}"
         if self.tail and (
@@ -509,7 +516,13 @@ class Engine:
         ):
             validate_tail(self.tail)
             await self._fold_tail(portable=True)
-        request = self._request(dispatch=True)
+        try:
+            request = self._request(dispatch=True)
+        except RunLimitError as exc:
+            if await self._defer_for_budget(exc):
+                # Return to the scheduler to apply pauses, messages and new instructions.
+                return None
+            raise
         self._check_time_limit()
 
         self._response_instructions = self._protected_instructions()

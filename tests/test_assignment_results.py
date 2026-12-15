@@ -175,31 +175,143 @@ async def test_unchanged_state_does_not_read_ledger_again(tmp_path, monkeypatch)
         await swarm.close()
 
 
-async def test_concurrent_assignments_cannot_spend_reserved_funds(tmp_path):
-    entered, release = asyncio.Event(), asyncio.Event()
+class HeldCharge(Provider):
+    """Hold the first request so other assignments compete for its reservation."""
 
-    class Waiting(Provider):
-        async def complete(self, request):
-            entered.set()
-            await release.wait()
+    def __init__(self, outcome="cheap"):
+        super().__init__()
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.outcome = outcome
+        self.inflight = 0
+        self.peak = 0
+
+    async def complete(self, request):
+        self.inflight += 1
+        self.peak = max(self.peak, self.inflight)
+        try:
+            if not self.started.is_set():
+                self.started.set()
+                await self.release.wait()
+                if self.outcome == "unknown":
+                    raise OSError("connection lost")
+                if self.outcome == "expensive":
+                    return ModelReply(
+                        str(uuid4()), "done", [], Usage(1000, 1000), [], request.model
+                    )
+            await asyncio.sleep(0)
             return await super().complete(request)
+        finally:
+            self.inflight -= 1
 
-    settings = Settings(tmp_path, tmp_path / "state")
-    swarm = Swarm(settings, Waiting())
+
+async def wait_for_waiters(swarm, count):
+    async with asyncio.timeout(5):
+        while len(swarm.budget_waiters) != count:
+            await asyncio.sleep(0)
+
+
+@pytest.mark.parametrize("outcome", ["cheap", "expensive", "unknown"])
+async def test_wait_for_actual_charge_before_admission(tmp_path, outcome):
+    provider = HeldCharge(outcome)
+    settings = Settings(tmp_path, tmp_path / "state", model="gpt-6.2-sol")
+    if outcome == "expensive":
+        # Already at the minimum reply size, so the next turn cannot shrink to fit.
+        settings.output_tokens = 1024
+    swarm = Swarm(settings, provider)
     try:
-        lead, second = [swarm.create_agent(name, "Reader")["id"] for name in ("A", "B")]
-        swarm.start_task(lead, "read")
-        await asyncio.wait_for(entered.wait(), 5)
-        assert swarm.reserved_usd > 0
+        first, second = [swarm.create_agent(name, "Reader")["id"] for name in ("A", "B")]
+        swarm.start_task(first, "read")
+        await asyncio.wait_for(provider.started.wait(), 5)
         settings.swarm_budget = swarm.reserved_usd
-        result = await asyncio.wait_for(swarm.run_task(second, "read"), 5)
-        assert result.status == "blocked" and "team cost limit" in result.error
-        assert result.usage.calls == 0
-        release.set()
-        assert (await swarm.jobs[lead]).status == "completed"
-        assert swarm.reserved_usd == 0
+        swarm.start_task(second, "read", max_calls=1)
+        await wait_for_waiters(swarm, 1)
+        pending = swarm.engines[second]
+        assert pending.calls_used == 0 and provider.inflight == 1
+        assert not any(e["kind"] == "model_request" for e in pending.store.events())
+        swarm.send_user_message(second, "Check the amended edition.")
+        provider.release.set()
+        result = await asyncio.wait_for(swarm.jobs[second], 5)
+        await swarm.jobs[first]
+        assert not swarm.budget_waiters and not swarm.reserved_usd
+        assert provider.peak == 1
+        if outcome == "cheap":
+            assert result.status == "completed" and result.usage.calls == 1
+            assert len(provider.requests) == 2
+            assert "amended edition" in str(provider.requests[-1].input)
+            assert sum(e["kind"] == "budget_wait" for e in pending.store.events()) == 1
+        else:
+            assert result.status == "blocked" and result.usage.calls == 0
+            assert ("unknown cost" if outcome == "unknown" else "team cost limit") in result.error
+        assert swarm.ledger.summary()["unpriced_calls"] == int(outcome == "unknown")
+        assert Decimal(swarm.ledger.summary()["total_usd"]) <= settings.swarm_budget
     finally:
-        release.set()
+        provider.release.set()
+        await swarm.close()
+
+
+async def test_two_waiters_recheck_under_contention(tmp_path):
+    provider = HeldCharge()
+    swarm = Swarm(Settings(tmp_path, tmp_path / "state"), provider)
+    try:
+        first, *others = [swarm.create_agent(n, "Reader")["id"] for n in ("A", "B", "C")]
+        swarm.start_task(first, "read")
+        await asyncio.wait_for(provider.started.wait(), 5)
+        swarm.settings.swarm_budget = swarm.reserved_usd
+        for agent in others:
+            swarm.start_task(agent, "read", max_calls=1)
+        await wait_for_waiters(swarm, 2)
+        provider.release.set()
+        results = await asyncio.wait_for(asyncio.gather(*swarm.jobs.values()), 5)
+        assert all(r.status == "completed" and r.usage.calls == 1 for r in results)
+        assert provider.peak == 1 and len(provider.requests) == 3
+        assert not swarm.budget_waiters and not swarm.reserved_usd
+    finally:
+        provider.release.set()
+        await swarm.close()
+
+
+@pytest.mark.parametrize("control", ["pause", "cancel", "timeout", "run-limit"])
+async def test_wait_respects_run_and_operator_limits(tmp_path, control):
+    from dataclasses import replace
+
+    provider = HeldCharge()
+    swarm = Swarm(Settings(tmp_path, tmp_path / "state"), provider)
+    try:
+        first, second = [swarm.create_agent(n, "Reader")["id"] for n in ("A", "B")]
+        swarm.start_task(first, "read")
+        await asyncio.wait_for(provider.started.wait(), 5)
+        swarm.settings.swarm_budget = swarm.reserved_usd
+        cap = Decimal("0.001") if control == "run-limit" else None
+        swarm.start_task(second, "read", max_cost_usd=cap)
+        engine = swarm.engines[second]
+        if control == "timeout":
+            engine.limits = replace(engine.limits, max_seconds=0.15)
+        if control != "run-limit":
+            await wait_for_waiters(swarm, 1)
+        if control == "cancel":
+            swarm.control(second, "cancel")
+        if control == "pause":
+            swarm.control(second, "pause")
+            await wait_for_waiters(swarm, 0)
+            provider.release.set()
+            await swarm.jobs[first]
+            assert engine.calls_used == 0 and swarm.get_agent(second)["status"] == "paused"
+            swarm.control(second, "resume")
+        result = await asyncio.wait_for(swarm.jobs[second], 5)
+        assert not swarm.budget_waiters
+        assert result.usage.calls == int(control == "pause")
+        assert swarm.ledger.summary()["unpriced_calls"] == 0
+        if control == "pause":
+            assert result.status == "completed"
+        elif control == "cancel":
+            assert result.status == "cancelled"
+        else:
+            assert result.status == "blocked"
+            assert ("time limit" if control == "timeout" else "cost limit") in result.error
+    finally:
+        provider.release.set()
+        await swarm.jobs[first]
         await swarm.close()
 
 
