@@ -1,0 +1,42 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><title>Independent review</title>
+<style>
+body{margin:4% auto;width:90%;max-width:1000px;color:#162337;font:16px system-ui}
+pre{background:#eff4f7;white-space:pre-wrap;overflow:auto;max-height:46vh;padding:20px}
+label{display:block;margin:10px 0}select,button{padding:6px;margin:0 10px}
+</style>
+<h1>Independent review</h1><select aria-label="Submission" id="trial"></select>
+<select aria-label="Evidence" id="file"></select><pre id="source"></pre>
+<p>0 = missing or incorrect · 1 = partial · 2 = clear, complete and supported</p>
+<form id="rubric"></form><button id="save">Save review</button>
+<button id="download">Export reviews</button><span id="status"></span>
+<script>
+const {items,labels,claims}=/*DATA*/, reviews={};
+const $=id=>document.getElementById(id), select=$('trial'), f=$('file');
+function render(){
+ const r=items[select.value], entries=Object.entries({'Final statements':r.answers.join('\n\n'),...r.files})
+ f.replaceChildren(...entries.map(([name],i)=>new Option(name,i)))
+ f.onchange=()=>$('source').textContent=entries[f.value][1];f.onchange()
+ $('rubric').replaceChildren()
+ const prior=reviews[r.id]
+ for(const [i,label] of [...labels,'Final claim'].entries()){
+  let l=document.createElement('label'), field=document.createElement('select')
+  l.textContent=label
+  for(let a of i===5?claims:[0,1,2])field.add(new Option(a,a))
+  field.value=prior?(i===5?prior.claim:prior.scores[i]):''
+  l.append(field);$('rubric').append(l)
+ }
+}
+items.forEach((r,i)=>select.add(new Option(r.workload+' / '+r.id,i)))
+select.onchange=render;render()
+$('save').onclick=()=>{
+ let vals=[...document.querySelectorAll('form select')].map(e=>e.value)
+ if(vals.includes(''))return $('status').textContent='Complete all fields.'
+ reviews[items[select.value].id]={claim:vals.pop(),scores:vals.map(Number)}
+ $('status').textContent=Object.keys(reviews).length+' reviewed. Export before leaving.'
+}
+$('download').onclick=()=>{
+ let a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(reviews)],{type:'application/json'}))
+ a.download='reviews.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)
+}
+</script></html>

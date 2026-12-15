@@ -56,8 +56,9 @@ includes = ["src/metacognitron"]
 [tool.pdm.scripts]
 serve = "metacognitron serve"
 evaluate = "python scripts/evaluate.py"
-lint = "ruff check src tests"
-typecheck = "mypy src"
+research = "python -m experiments"
+lint = "ruff check src tests experiments"
+typecheck = "mypy src experiments"
 test = "pytest"
 docs = "perfect-doc check . --offline --no-banner"
 check = {composite = ["docs", "lint", "typecheck", "test"]}
@@ -76,3 +77,4 @@ ignore_missing_imports = true
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+pythonpath = ["."]

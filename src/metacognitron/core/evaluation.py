@@ -278,11 +278,8 @@ async def _run_trial(
     for constraint in task.protected_constraints:
         engine.steer(constraint)
     if treatment != "model-directed":
-        engine.add_instructions(
-            files("metacognitron.core")
-            .joinpath("prompts/evaluation-append.md")
-            .read_text(encoding="utf-8")
-        )
+        name = "evaluation-summary.md" if treatment == "summary" else "evaluation-append.md"
+        engine.add_instructions(files("metacognitron.core").joinpath("prompts", name).read_text())
 
     start = time.monotonic()
     summary_handler = (

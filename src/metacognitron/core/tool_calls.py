@@ -16,7 +16,7 @@ def tool_definitions(
             "type": "function",
             "name": "read_context",
             "description": (
-                "Read the editable working Markdown and revision. "
+                "Read the working Markdown and revision. "
                 "Both are already included in the current request."
             ),
             "parameters": {
@@ -31,8 +31,9 @@ def tool_definitions(
             "type": "function",
             "name": "edit_context",
             "description": (
-                "Replace working Markdown or replace a substring. "
-                "Pass the current revision supplied with the working context."
+                "Use the current revision. For full replacement set content and leave "
+                "old_text and new_text null. For an exact edit set content to null and "
+                "supply old_text and new_text. Set replace_all only for repeated matches."
             ),
             "parameters": {
                 "type": "object",

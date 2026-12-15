@@ -98,9 +98,13 @@ class Engine:
         self._action_states: dict[str, str] = {}
         self._action_results: dict[str, str] = {}
         self._tool_definitions = self._definitions()
-        self._system_prompt = (
-            files("metacognitron.core").joinpath("prompts/system.md").read_text(encoding="utf-8")
-        )
+        prompts = files("metacognitron.core").joinpath("prompts")
+        self._system_prompt = prompts.joinpath("system.md").read_text().strip()
+        if self._can_edit_context():
+            self.add_instructions(prompts.joinpath("manage-context.md").read_text())
+
+    def _can_edit_context(self) -> bool:
+        return any(tool["name"] == "edit_context" for tool in self._tool_definitions)
 
     def _definitions(self) -> list[dict[str, Any]]:
         return tool_definitions(self.tools, request_search=self.web_search)
@@ -181,7 +185,7 @@ class Engine:
                     .format(observations=self.request_observations()),
                 }
             ]
-        task, working = self.context.messages()
+        task, working = self.context.messages(editable=self._can_edit_context())
         return [task, *host_records, working, *observations, *self.tail]
 
     def _token_count(self, value: Any) -> int:
@@ -220,7 +224,10 @@ class Engine:
             validate_tail(self.tail)
         estimated = self.request_token_estimate(request)
         if self.limits.context_tokens * 0.8 <= estimated <= self.limits.context_tokens:
-            notice = files("metacognitron.core").joinpath("prompts/budget-notice.md").read_text()
+            prompts = files("metacognitron.core").joinpath("prompts")
+            notice = prompts.joinpath("budget-notice.md").read_text()
+            if self._can_edit_context():
+                notice += prompts.joinpath("budget-edit.md").read_text()
             notice_index = len(request.input) - len(self.tail)
             request.input.insert(
                 notice_index,

@@ -1,5 +1,9 @@
 # Validate application documents, repository skills, and packaged prompts.
-include = ["README.md", "AGENTS.md", ".agents/skills/**/SKILL.md", "docs/**/*.md", "src/**/prompts/*.md", "tests/scenarios/*.md"]
+include = ["README.md", "AGENTS.md", ".agents/skills/**/SKILL.md", "docs/**/*.md", "src/**/prompts/*.md", "tests/scenarios/*.md", "experiments/**/*.md"]
+exclude = [
+    "**/.git/**", "**/node_modules/**", "**/target/**", "**/.venv/**",
+    "**/.pytest_cache/**", "**/dist/**", ".metacognitron/**", ".metacognitron-*/**",
+]
 required_paths = ["README.md", "AGENTS.md", "docs/implementation.md", "docs/web-api.md", "docs/evaluation.md", "docs/validation.md"]
 
 [markdown]

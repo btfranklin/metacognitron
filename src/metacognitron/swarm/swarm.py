@@ -33,6 +33,8 @@ def now() -> str:
 
 
 class Swarm:
+    _engine_type = Engine
+
     def __init__(
         self,
         settings: Settings,
@@ -455,6 +457,15 @@ class Swarm:
                 "Restore the original settings or start a new task."
             )
 
+    def _task_tools(self, agent_id: str) -> ToolSet:
+        if self.tools_for_agent is None:
+            return CodingTools(self, agent_id)
+        return TeamTools(self, agent_id, self.tools_for_agent(agent_id))
+
+    def _agent_prompt_names(self) -> tuple[str, ...]:
+        coding = ("coding-agent.md",) if self.tools_for_agent is None else ()
+        return (*coding, "team-agent.md")
+
     def _engine(
         self, agent: dict[str, Any], resume: bool = False, *, store: RunStore | None = None
     ) -> Engine:
@@ -465,11 +476,7 @@ class Swarm:
         run_id = agent["run_id"]
         store = store or RunStore(self.settings.state_dir / "runs" / run_id)
         budgeted = BudgetedProvider(self, self.provider, agent["id"], run_id)
-        tools = (
-            TeamTools(self, agent["id"], self.tools_for_agent(agent["id"]))
-            if self.tools_for_agent is not None
-            else CodingTools(self, agent["id"])
-        )
+        tools = self._task_tools(agent["id"])
         options = agent.get("run_options") or {}
         kwargs = {
             "run_id": run_id,
@@ -494,9 +501,9 @@ class Swarm:
             "completion_guard": lambda: self._completion_guard(agent["id"]),
         }
         engine = (
-            Engine.resume(**kwargs)
+            self._engine_type.resume(**kwargs)
             if resume
-            else Engine(**kwargs, web_search=options.get("web_search", False))
+            else self._engine_type(**kwargs, web_search=options.get("web_search", False))
         )
         agent["context_limit"] = engine.limits.context_tokens
         if resume:
@@ -505,12 +512,12 @@ class Swarm:
             prompts = files("metacognitron.swarm").joinpath("prompts")
             identity = f"Agent name: {agent['name']}. Role: {agent['role']}."
             if self.tools_for_agent is None:
-                engine.add_instructions(prompts.joinpath("coding-agent.md").read_text())
                 identity = (
                     f"Workspace: {self.settings.workspace}. Shell permission: "
                     f"{self.settings.allow_shell}. {identity}"
                 )
-            engine.add_instructions(prompts.joinpath("team-agent.md").read_text())
+            for name in self._agent_prompt_names():
+                engine.add_instructions(prompts.joinpath(name).read_text())
             engine.add_instructions(self.instructions)
             engine.steer(identity)
         return engine

@@ -151,8 +151,9 @@ accumulate in editable context.
 protected user task. It rejects busy, paused, cancelled, failed, and ancestor agents.
 A completed worker stays reserved for its active coordinator. Assignment and availability
 checks occur without an asynchronous gap. `delegate_task` can create a worker when the
-existing team has no suitable peer. Agent instructions require a short shared work plan,
-clear file ownership, and an independent check from an available Reviewer or Tester.
+existing team has no suitable peer. Agents look for independent work that can run in
+parallel. They decide whether a separate investigation, implementation or check justifies
+the cost. They share file ownership before editing and check the evidence that workers return.
 
 Workers send their final results to the coordinator as observations. A proposed final
 result is held while assigned workers are active or new team messages are waiting.

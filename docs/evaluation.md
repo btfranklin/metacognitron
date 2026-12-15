@@ -75,3 +75,5 @@ final SKU strings, actual retrieved artifact contents, and one read per batch. T
 thresholds require full success, full retention, no constraint violations, and no cost
 increase relative to append. Failed baselines prevent a cost-improvement conclusion.
 This small synthetic workload cannot establish general coding quality or savings.
+
+See the [research guide](research.md) for the isolated comparisons of tools, memory, and collaboration.

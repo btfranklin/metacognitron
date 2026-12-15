@@ -23,8 +23,9 @@ class Context:
             parts.extend(f"User correction: {item}" for item in self.constraints)
         return "\n\n".join(parts)
 
-    def messages(self) -> list[dict[str, str]]:
-        template = files("metacognitron.core").joinpath("prompts/working-context.md").read_text()
+    def messages(self, *, editable: bool = True) -> list[dict[str, str]]:
+        name = "working-context.md" if editable else "readonly-context.md"
+        template = files("metacognitron.core").joinpath("prompts", name).read_text()
         return [
             {"role": "user", "content": self.protected_text},
             {

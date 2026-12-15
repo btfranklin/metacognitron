@@ -1,0 +1,18 @@
+model: gemini-4-hydrogen
+context: 32768
+output: 8192
+calls: 100
+seconds: 2700
+dollars: 4
+fractions: [0.30, 0.55, 0.80, 1.00]
+seed: 73921
+workloads: [economy, archive]
+profiles:
+  A: [bash, summary, 1]
+  B: [bash, clm, 1]
+  C: [structured, summary, 1]
+  D: [structured, clm, 1]
+  E: [bash, summary, 4]
+  F: [bash, clm, 4]
+  G: [structured, summary, 4]
+  H: [structured, clm, 4]

@@ -297,6 +297,10 @@ async def test_append_and_summary_treatments_hide_context_edit_tool(tmp_path: Pa
     )
 
     first_requests = [provider.requests[0] for provider in providers]
+    for request in first_requests:
+        editable = any(tool["name"] == "edit_context" for tool in request.tools)
+        assert ("Manage your working notes" in request.instructions) == editable
+        assert ("Read-only working context" in request.input[1]["content"]) != editable
     assert all(
         any(tool.get("name") == "mutate" for tool in request.tools) for request in first_requests
     )

@@ -1,0 +1,120 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Metacognitron · Research</title>
+<style>
+:root{color-scheme:dark;--line:#293542;--quiet:#a6b8c7;--a:#70e6c2;--b:#ffc670}
+*{box-sizing:border-box}body{margin:auto;max-width:1440px;background:#0b1119;color:#edf5ff;font:15px/1.45 system-ui;padding:3vw}
+header,nav,.controls{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,3vw,40px);letter-spacing:-.04em}
+h2{font-size:21px}h3{font-size:17px}p,small{color:var(--quiet)}a{color:var(--a)}
+nav,section,article{background:#111b26;border:1px solid var(--line);border-radius:13px;padding:18px;margin-top:16px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}
+section,article{min-width:0}article{border-top:2px solid var(--tone)}
+.scroll{overflow:auto;max-height:360px}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums;white-space:nowrap}
+td,th{text-align:right;padding:8px;border-bottom:1px solid var(--line)}
+td:first-child,th:first-child{text-align:left}th{position:sticky;top:0;font-size:12px;background:#111b26;color:var(--quiet)}
+tr:hover{background:#1d3041}button,select{border-radius:6px;background:#1b2a3a;border:1px solid #35495c;padding:7px;color:inherit;max-width:100%}
+button,select,input{cursor:pointer}button:hover,button:focus-visible{border-color:var(--a)}
+b{color:var(--tone,var(--a))}svg{width:100%;display:block}
+pre{padding:12px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;background:#0a121c;font:13px/1.55 ui-monospace,monospace}
+.details{max-height:310px;overflow:auto;margin-top:10px}
+details{border-bottom:1px solid var(--line);padding:7px 0}summary{cursor:pointer;font-family:ui-monospace,monospace;font-size:13px}
+#position{flex:1;min-width:130px;accent-color:var(--a)}
+.controls{margin-top:14px}.track{height:36px;position:relative;background:#0a121c;border-radius:5px;margin:12px 0}
+.track i{position:absolute;top:4px;bottom:4px;width:3px;background:var(--tone);opacity:.65}
+.track .cursor{background:white;width:1px;opacity:1;top:0;bottom:0}
+@media(max-width:900px){.grid{grid-template-columns:1fr}body{padding:12px}.grid article+article{margin-top:0}section,article{padding:12px}}
+</style>
+<header><h1>Metacognitron <span style="color:var(--quiet)">/ Research</span></h1>
+<div><a href="blind.html">Blind review</a> · <a href="results.csv">CSV</a> · <a href="results.json">JSON</a></div></header>
+<nav><b id="state"></b><select aria-label="Workload" id="filter"><option>economy</option><option>archive</option></select></nav>
+<div class="grid">
+<section><h2>Outcomes</h2><p>Automated checks out of 90. Human review adds 10.</p><div id="table" class="scroll"></div></section>
+<section><h2>Quality and cost</h2><p id="legend"></p><div id="chart"></div><p id="aggregate"></p></section>
+</div>
+<section><h2>Compare evidence</h2>
+<div class="controls">
+<select id="view" aria-label="Evidence type"><option>Activity</option><option>Memory</option><option>Team</option><option>Verification</option><option>Changes</option><option>Requests</option></select>
+<select id="axis" aria-label="Align by"><option>seconds</option><option>call</option><option>phase</option></select>
+<input id="position" aria-label="Point in mission" type="range" value="1000" min="0" max="1000"><output id="here"></output></div>
+<div class="grid"><article style="--tone:var(--a)" id="left"></article><article style="--tone:var(--b)" id="right"></article></div>
+</section>
+<section><h2>Paired comparisons</h2><p>Positive values favor the named setting on score and acceptance. Positive times and costs mean extra work. Intervals require five paired blocks.</p><div class="scroll" id="effects"></div></section>
+<script>
+const data=/*DATA*/, $=id=>document.getElementById(id), offline=data.mode==='offline'
+const esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const dump=x=>'<pre>'+esc(JSON.stringify(x,null,2))+'</pre>'
+const fmt=n=>Number(n).toFixed(3)
+let subset, selected
+$('state').textContent=(offline?'Offline qualification · Scripted usage · No model comparison':data.study+' · '+data.mode)+' · '+data.rows.length+' / '+data.planned+(data.stopped?' · Incomplete':'')
+function table(headers,rows){return '<table><thead><tr>'+headers.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(c=>'<td>'+esc(c)+'</td>').join('')+'</tr>').join('')+'</tbody></table>'}
+function label(r){return r.profile+' · '+(r.structured?'Tools':'Bash')+' / '+(r.clm?'CLM':'Auto')+' / '+(r.team?'Team':'Solo')+(data.study==='main'?'':' / '+r.level)+' · '+(r.block+1)}
+function refresh(){
+ subset=data.rows.filter(r=>r.workload===$('filter').value).sort((a,b)=>label(a).localeCompare(label(b)))
+ selected=[0,Math.max(0,subset.length-1)]
+ $('table').innerHTML=table(['Configuration','Gate','Score','Review','Calls','Seconds','USD'],subset.map(r=>[label(r),r.accepted?'Pass':'Fail',r.automated,r.review??'Pending',r.calls,r.seconds,fmt(r.cost)]))
+ let max=Math.max(.001,...subset.map(r=>r.cost)),hits=subset.filter(r=>r.accepted).length
+ $('legend').textContent=offline?'Scripted correctness by configuration. No provider charges.':'Horizontal axis in USD · Vertical axis in automated points'
+ let svg='<svg viewBox="0 0 540 208" role="img" aria-label="Quality chart">'
+ for(let y of [0,30,60,90])svg+='<path d="M38 '+(174-y*1.7)+'h482" stroke="#35495c"/><text fill="#b1c5d9" x="6" y="'+(178-y*1.7)+'">'+y+'</text>'
+ subset.forEach((r,i)=>{
+ let x=50+455*(offline?(i+.5)/subset.length:r.cost/max),y=174-r.automated*1.7
+ svg+='<circle cx="'+x+'" cy="'+y+'" r="6" fill="'+(r.accepted?'#70e6c2':'#ff9075')+'"><title>'+esc(label(r)+' · '+r.automated)+'</title></circle><text fill="#edf5ff" text-anchor="middle" x="'+x+'" y="'+(offline?199:y-10)+'">'+esc(r.profile)+'</text>'
+ })
+ if(!offline)svg+='<text x="40" y="201" fill="#b1c5d9">$0</text><text x="455" y="201" fill="#b1c5d9">$'+fmt(max)+'</text>'
+ $('chart').innerHTML=svg+'</svg>'
+ $('aggregate').textContent=hits+' of '+subset.length+' passed'+(!offline&&hits?' · $'+fmt(subset.reduce((a,r)=>a+r.cost,0)/hits)+' per accepted result':'')
+ $('effects').innerHTML=offline?'No estimates from scripted providers.':table(['Effect','Measure','Blocks','Mean difference','95% interval'],data.effects.filter(r=>r.workload===$('filter').value).map(r=>[r.effect,r.metric,r.n,fmt(r.delta),r.interval?.map(fmt).join(' to ')??'Pending']))
+ compare()
+}
+function compare(){
+ const axis=$('axis').value,view=$('view').value
+ const limit=Math.max(1,...selected.map(i=>subset[i]?.detail.events.at(-1)?.[axis]||0))
+ const marker=limit*Number($('position').value)/1000
+ $('here').textContent=marker.toFixed(1)+' '+axis
+ ;['left','right'].forEach((id,j)=>{
+ const r=subset[selected[j]],panel=$(id)
+ if(!r){panel.textContent='No graded submissions';return}
+ let d=r.detail, events=d.events.filter(e=>e[axis]<=marker+.00001)
+ let types={Memory:/context|model_request/,Team:/team|shared|observation|agent/,Verification:/phase.end|completed|stopped|rejected/,Changes:/snapshot|phase/,Requests:/model_/}
+ let rows=events.filter(e=>(types[view]||/./).test(e.kind))
+ let body='<select aria-label="'+id+' mission">'+subset.map((v,i)=>'<option value="'+i+'" '+(selected[j]===i?'selected':'')+'>'+esc(label(v))+'</option>').join('')+'</select>'
+ body+='<div class="track">'+d.events.map(e=>'<i style="left:'+100*e[axis]/limit+'%"></i>').join('')+'<i class="cursor" style="left:'+marker*100/limit+'%"></i></div>'
+ body+='<b>'+r.automated+' pts</b> · '+r.calls+' calls · '+r.agents+' agents · '+r.edits+' edits · '+r.summaries+' summaries'
+ if(view==='Verification')body+=dump({final:d.grade,claims:d.claims,checkActions:d.actions.filter(a=>a.check)})
+ if(view==='Memory'){
+ const samples=events.filter(e=>e.kind==='model_request')
+ const high=Math.max(...samples.map(e=>e.payload.estimated_input||0),1)
+ body+='<p>Estimated input · peak '+high+' tokens</p><svg viewBox="0 0 480 84"><path d="M0 80 H480" stroke="#465864"/><polyline fill="none" stroke="var(--tone)" stroke-width="2" points="'+samples.map((e,i)=>[4+470*i/Math.max(1,samples.length-1),80-76*(e.payload.estimated_input||0)/high].join(',')).join(' ')+'"/></svg>'
+ }
+ if(view==='Activity'){
+ body+='<p>'+r.repeats+' repeated actions · '+r.verification_calls+' possible checks · '+r.regressions+' regressions · '+r.overlap_seconds+' s overlap</p>'
+ body+='<p>'+r.input_tokens+' input · '+r.cached_input_tokens+' cached · '+r.output_tokens+' output tokens</p>'
+ }
+ if(view==='Team'){
+ const members=[...new Set([r.lead,...events.map(e=>e.agent).filter(Boolean)])]
+ const points=members.map((m,i)=>[i?365:85,i?(i-.5)*160/(members.length-1):80])
+ body+='<svg role="img" aria-label="Team communication" viewBox="0 0 450 160">'
+ for(let i=1;i<members.length;i++){
+  const [x,y]=points[i],m=members[i]
+  const traffic=events.filter(e=>e.kind==='agent.observation'&&(e.payload.sender===m||e.agent===m)).length
+  body+='<line x1="85" y1="80" x2="'+x+'" y2="'+y+'" stroke="var(--tone)" opacity=".6" stroke-width="'+Math.min(9,traffic+1)+'"><title>'+traffic+' messages involving this worker</title></line>'
+ }
+ members.forEach((m,i)=>{const [x,y]=points[i]
+ body+='<rect x="'+(x-55)+'" y="'+(y-17)+'" width="110" height="34" rx="17" fill="#0b1119" stroke="var(--tone)"/><text x="'+x+'" y="'+(y+5)+'" fill="white" text-anchor="middle">'+(i?esc(m.slice(0,8)):'Lead')+'</text>'})
+ body+='</svg>' 
+ body+=members.map(m=>'<div>'+esc(m===r.lead?'Lead':m.slice(0,8))+' → '+esc(events.filter(e=>e.kind==='agent.observation'&&e.payload.sender===m).map(e=>e.agent.slice(0,8)).join(', ')||'No messages')+'</div>').join('')+'<p>Matching references indicate possible reuse.</p>'+dump(d.transfers.filter(t=>t.event<events.length))
+ }
+ if(view==='Changes'){
+ body+=dump(d.grade.history.filter(h=>events.some(e=>e.payload.file===h.event)))
+ body+='<p>Open snapshots to inspect changed files. The full records are in the trial folder.</p>'
+ }
+ body+='<div class="details">'+rows.reverse().map(e=>'<details><summary>'+esc(e.seconds+'s · P'+e.phase+' · '+(e.agent===r.lead?'Lead':e.agent?.slice(0,6))+' · '+e.kind)+'</summary></details>').join('')+'</div>'
+ panel.innerHTML=body
+ panel.querySelector('select').onchange=e=>{selected[j]=Number(e.target.value);compare();panel.querySelector('select').focus()}
+ panel.querySelectorAll('details').forEach((el,i)=>el.ontoggle=()=>{if(el.open&&!el.querySelector('pre'))el.insertAdjacentHTML('beforeend',dump(rows[i].payload))})
+ })
+}
+$('filter').onchange=refresh; $('axis').onchange=$('view').onchange=$('position').oninput=compare
+refresh()
+</script></html>

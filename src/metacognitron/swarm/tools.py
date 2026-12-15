@@ -7,6 +7,7 @@ import os
 import signal
 import stat
 from collections.abc import Iterator
+from importlib import resources
 from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, TextIO
@@ -130,8 +131,10 @@ class TeamTools:
             ),
             definition(
                 "read_agent_artifact",
-                "Import a saved result from the specified agent run and read a bounded range. "
-                "Use this for evidence references from shared context or a worker result.",
+                resources.files("metacognitron.swarm")
+                .joinpath("prompts/read-agent-artifact.md")
+                .read_text()
+                .strip(),
                 {
                     "agent_id": STRING,
                     "run_id": STRING,
