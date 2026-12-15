@@ -580,6 +580,8 @@ async def test_context_shrinks_after_tool_result_and_recovers(tmp_path):
     assert request.input[-1]["type"] == "function_call_output"
     assert engine.store.read_artifact(engine.store.action_records()[0]["artifact"]) == "saved once"
     assert "shorten your notes" in str(request.input)
+    assert f"limited to {request.max_output_tokens} tokens" in str(request.input)
+    assert "limited to 4096 tokens" in str(provider.requests[0].input)
     assert engine.limits.output_tokens == 4096
 
 
@@ -614,6 +616,7 @@ async def test_reduced_budget_keeps_hosted_search_fee_and_team_limit(tmp_path):
     await engine.step()
     request = provider.requests[0]
     assert request.max_output_tokens == 1512
+    assert "limited to 1512 tokens" in str(request.input)
     assert "calls left 1" in str(request.input) and "USD 0.251200" in str(request.input)
     assert engine.limits.output_tokens == 4096
 

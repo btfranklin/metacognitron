@@ -240,6 +240,8 @@ async def test_lab_preserves_product_instructions_for_lead_and_worker(tmp_path, 
                         == native.instructions + "\n\n" + trial._task_tools("test").prompt().strip()
                     )
                 # Runtime allowances differ, but the context warning must match.
+                for req in (lead, test_lead):
+                    assert f"limited to {req.max_output_tokens} tokens" in req.input[-1]["content"]
                 assert test_lead.input[-1]["content"].splitlines()[2:] == (
                     lead.input[-1]["content"].splitlines()[2:]
                 )

@@ -126,7 +126,8 @@ search when active. It stops before dispatch if it cannot reserve 1,024 output
 tokens or the configured maximum, whichever is smaller. The next turn starts
 with the original ceiling. The team still reserves funds under its budget lock.
 
-A short notice shows the calls, active time and funds left before the request.
+A short notice shows the actual reply limit and the calls, active time and
+funds left before the request. The engine checks the cost of the updated text.
 The engine omits the notice if it would prevent the request. The notice does
 not change the protected task or the agent's working notes.
 

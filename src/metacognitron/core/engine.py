@@ -261,6 +261,7 @@ class Engine:
         prompts = files("metacognitron.core").joinpath("prompts")
         text = prompts.joinpath("resources.md").read_text().format(
             calls=calls, seconds=max(0, int(seconds)), remaining=remaining,
+            output=request.max_output_tokens,
         )
         if estimated >= self.limits.context_tokens * 0.8:
             text += prompts.joinpath("budget-notice.md").read_text().format(
@@ -352,14 +353,21 @@ class Engine:
         remaining, scope = self._remaining_funds()
         estimate = self.request_token_estimate(request)
         if inform:
-            annotated = self._with_resources(request, estimate, remaining)
-            try:
-                return self._fit_request(
-                    annotated, self.request_token_estimate(annotated), remaining, scope
-                )
-            except RunLimitError:
-                # Never let an optional notice block an otherwise viable turn.
-                pass
+            # Size the notice with the full ceiling first. If it shrinks, reprice the
+            # exact text with that smaller ceiling before sending it to the model.
+            candidate = request
+            for _ in range(2):
+                annotated = self._with_resources(candidate, estimate, remaining)
+                try:
+                    fitted = self._fit_request(
+                        annotated, self.request_token_estimate(annotated), remaining, scope
+                    )
+                except RunLimitError:
+                    break
+                if fitted.max_output_tokens == candidate.max_output_tokens:
+                    return fitted
+                candidate = replace(request, max_output_tokens=fitted.max_output_tokens)
+        # Omit optional guidance if it cannot fit or would advertise the wrong cap.
         return self._fit_request(request, estimate, remaining, scope)
 
     def _fit_request(
