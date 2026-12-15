@@ -88,6 +88,8 @@ function compare(){
  body+='<p>Estimated input · peak '+high+' tokens</p><svg viewBox="0 0 480 84"><path d="M0 80 H480" stroke="#465864"/><polyline fill="none" stroke="var(--tone)" stroke-width="2" points="'+samples.map((e,i)=>[4+470*i/Math.max(1,samples.length-1),80-76*(e.payload.estimated_input||0)/high].join(',')).join(' ')+'"/></svg>'
  }
  if(view==='Activity'){
+ const limits=events.filter(e=>e.kind==='phase_limit')
+ if(limits.length) body+='<p>Phase limits reached</p>'+dump(limits.map(e=>({phase:e.phase,agent:e.agent,...e.payload})))
  body+='<p>'+r.repeats+' repeated actions · '+r.verification_calls+' possible checks · '+r.regressions+' regressions · '+r.overlap_seconds+' s overlap</p>'
  body+='<p>'+r.input_tokens+' input · '+r.cached_input_tokens+' cached · '+r.output_tokens+' output tokens</p>'
  }
@@ -102,7 +104,7 @@ function compare(){
  }
  members.forEach((m,i)=>{const [x,y]=points[i]
  body+='<rect x="'+(x-55)+'" y="'+(y-17)+'" width="110" height="34" rx="17" fill="#0b1119" stroke="var(--tone)"/><text x="'+x+'" y="'+(y+5)+'" fill="white" text-anchor="middle">'+(i?esc(m.slice(0,8)):'Lead')+'</text>'})
- body+='</svg>' 
+ body+='</svg>'
  body+=members.map(m=>'<div>'+esc(m===r.lead?'Lead':m.slice(0,8))+' → '+esc(events.filter(e=>e.kind==='agent.observation'&&e.payload.sender===m).map(e=>e.agent.slice(0,8)).join(', ')||'No messages')+'</div>').join('')+'<p>Matching references indicate possible reuse.</p>'+dump(d.transfers.filter(t=>t.event<events.length))
  }
  if(view==='Changes'){

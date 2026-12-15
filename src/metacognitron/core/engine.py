@@ -9,6 +9,7 @@ import json
 import time
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import replace
 from decimal import Decimal
 from importlib.resources import files
 from typing import Any
@@ -33,15 +34,25 @@ class RunStoppedError(RuntimeError):
 class RunLimitError(RunStoppedError):
     """The run cannot continue within its configured limits."""
 
+    scope: str | None = None
+    required_usd: Decimal | None = None
+
     @classmethod
     def reservation(
         cls, amount: Decimal, remaining: Decimal, search: Decimal, *, scope: str
     ) -> RunLimitError:
         detail = f" including ${search:.6f} for possible web search" if search else ""
-        return cls(
+        error = cls(
             f"The {scope} cost limit leaves ${remaining:.6f}. "
             f"The next request needs a reserve of ${amount:.6f}{detail}."
         )
+        error.scope = scope
+        error.required_usd = amount
+        return error
+
+
+# Keep enough output for a useful reply. Respect smaller caller-selected maxima.
+_MIN_REPLY = 1024
 
 
 class Engine:
@@ -218,31 +229,48 @@ class Engine:
             web_search=search,
         )
 
-    def _request(self) -> ModelRequest:
+    def _request(self, *, dispatch: bool = False) -> ModelRequest:
         request = self._model_request()
         if self.tail:
             validate_tail(self.tail)
-        estimated = self.request_token_estimate(request)
-        if self.limits.context_tokens * 0.8 <= estimated <= self.limits.context_tokens:
-            prompts = files("metacognitron.core").joinpath("prompts")
-            notice = prompts.joinpath("budget-notice.md").read_text()
-            if self._can_edit_context():
-                notice += prompts.joinpath("budget-edit.md").read_text()
-            notice_index = len(request.input) - len(self.tail)
-            request.input.insert(
-                notice_index,
-                {
-                    "role": "developer",
-                    "content": notice.format(estimated=estimated, limit=self.limits.context_tokens),
-                },
-            )
-            if self.request_token_estimate(request) > self.limits.context_tokens:
-                request.input.pop(notice_index)
-        if estimated > self.limits.context_tokens:
+        if dispatch:
+            return self._check_limits(request, inform=True)
+        # Validate edits independently of a temporary lack of team funds.
+        return self._fit_context(request, self.request_token_estimate(request))
+
+    def _fit_context(self, request: ModelRequest, estimated: int) -> ModelRequest:
+        excess = estimated - self.limits.context_tokens
+        if excess <= 0:
+            return request
+        if request.max_output_tokens - excess < _MIN_REPLY:
             raise RunLimitError(
-                f"Request needs about {estimated} tokens; limit is {self.limits.context_tokens}."
+                f"Request needs about {estimated} tokens with the full output reserve. "
+                f"The minimum reply needs {min(request.max_output_tokens, _MIN_REPLY)} tokens. "
+                f"Context limit is {self.limits.context_tokens}."
             )
-        return request
+        return replace(request, max_output_tokens=request.max_output_tokens - excess)
+
+    def _resources(self) -> tuple[int, float]:
+        return self.limits.max_calls - self.calls_used, self.limits.max_seconds - self._elapsed()
+
+    def _with_resources(
+        self, request: ModelRequest, estimated: int, remaining: Decimal
+    ) -> ModelRequest:
+        """Keep volatile status after working notes and before the intact tool tail."""
+        calls, seconds = self._resources()
+        prompts = files("metacognitron.core").joinpath("prompts")
+        text = prompts.joinpath("resources.md").read_text().format(
+            calls=calls, seconds=max(0, int(seconds)), remaining=remaining,
+        )
+        if estimated >= self.limits.context_tokens * 0.8:
+            text += prompts.joinpath("budget-notice.md").read_text().format(
+                estimated=estimated, limit=self.limits.context_tokens
+            )
+            if self._can_edit_context():
+                text += prompts.joinpath("budget-edit.md").read_text()
+        items = request.input.copy()
+        items.insert(len(items) - len(self.tail), {"role": "developer", "content": text})
+        return replace(request, input=items)
 
     def request_token_estimate(self, request: ModelRequest | None = None) -> int:
         value = request or self._model_request()
@@ -310,22 +338,64 @@ class Engine:
             raise RunLimitError("Run cost limit reached.")
         return spent
 
-    def _check_limits(self, request: ModelRequest) -> None:
+    def _remaining_funds(self) -> tuple[Decimal, str]:
         cost = self._check_remaining_budget()
+        remaining = self.limits.max_cost_usd - (cost or Decimal(0))
+        team_budget = getattr(self.provider, "swarm_budget", None)
+        if team_budget is not None:
+            shared = team_budget()
+            if shared < remaining:
+                return shared, "team"
+        return remaining, "run"
+
+    def _check_limits(self, request: ModelRequest, *, inform: bool = False) -> ModelRequest:
+        remaining, scope = self._remaining_funds()
         estimate = self.request_token_estimate(request)
-        if estimate > self.limits.context_tokens:
-            raise RunLimitError("The complete model request exceeds the context token limit.")
-        # A managed provider also uses this quote to reserve funds at dispatch.
+        if inform:
+            annotated = self._with_resources(request, estimate, remaining)
+            try:
+                return self._fit_request(
+                    annotated, self.request_token_estimate(annotated), remaining, scope
+                )
+            except RunLimitError:
+                # Never let an optional notice block an otherwise viable turn.
+                pass
+        return self._fit_request(request, estimate, remaining, scope)
+
+    def _fit_request(
+        self, request: ModelRequest, estimate: int, remaining: Decimal, scope: str
+    ) -> ModelRequest:
+        """Find the largest affordable reply without changing the configured ceiling."""
+        inputs = estimate - request.max_output_tokens
+        request = self._fit_context(request, estimate)
+
+        def quote(tokens: int) -> tuple[Decimal, Decimal]:
+            candidate = replace(request, max_output_tokens=tokens)
+            return self._reservation(candidate, inputs)
+
+        high = request.max_output_tokens
+        amount, _ = quote(high)
+        if amount <= remaining:
+            return request
+        low = min(_MIN_REPLY, high)
+        amount, search = quote(low)
+        if amount > remaining:
+            raise RunLimitError.reservation(amount, remaining, search, scope=scope)
+        # Requote the actual route. Search fees and model rates need not scale linearly.
+        while low < high:
+            mid = (low + high + 1) // 2
+            if quote(mid)[0] <= remaining:
+                low = mid
+            else:
+                high = mid - 1
+        return replace(request, max_output_tokens=low)
+
+    def _reservation(self, request: ModelRequest, inputs: int) -> tuple[Decimal, Decimal]:
         reservation = getattr(self.provider, "reservation", None)
         if reservation is not None:
-            amount, search = reservation(request)
-            if cost is not None and cost + amount > self.limits.max_cost_usd:
-                raise RunLimitError.reservation(
-                    amount, self.limits.max_cost_usd - cost, search, scope="run"
-                )
-            return
+            return reservation(request)
         framing_margin = 256 + 8 * (len(request.input) + len(request.tools))
-        input_tokens = max(0, estimate - request.max_output_tokens - framing_margin)
+        input_tokens = max(0, inputs - framing_margin)
         rate_model = request.model.split("/", 1)[-1]
         # Keep the higher rate when the provider does not specify a tier.
         tier_for = getattr(self.provider, "service_tier_for", None)
@@ -356,10 +426,7 @@ class Engine:
                 except ValueError as exc:
                     raise RunLimitError(str(exc)) from exc
                 quote += search_reserve
-        if cost is not None and quote is not None and cost + quote > self.limits.max_cost_usd:
-            raise RunLimitError.reservation(
-                quote, self.limits.max_cost_usd - cost, search_reserve, scope="run"
-            )
+        return quote or Decimal(0), search_reserve
 
     async def run(self) -> str:
         """Run to completion and save a checkpoint at each turn boundary."""
@@ -434,8 +501,7 @@ class Engine:
         ):
             validate_tail(self.tail)
             await self._fold_tail(portable=True)
-        request = self._request()
-        self._check_limits(request)
+        request = self._request(dispatch=True)
         self._check_time_limit()
 
         self._response_instructions = self._protected_instructions()
@@ -750,11 +816,14 @@ class Engine:
         candidate = prefix + text[:low] + "\n[Read the saved result for the remaining text.]"
         item["output"] = candidate
         estimated = self.request_token_estimate(request)
-        if estimated > self.limits.context_tokens and not self.done:
+        minimum = min(_MIN_REPLY, request.max_output_tokens)
+        required = estimated - request.max_output_tokens + minimum
+        if required > self.limits.context_tokens and not self.done:
             self.done = True
             self.stop_reason = (
                 f"Tool result saved. The next request needs about {estimated:,} tokens "
                 f"including {request.max_output_tokens:,} for output. "
+                f"Even with {minimum:,} for output, it needs {required:,} tokens. "
                 f"The context limit is {self.limits.context_tokens:,}."
             )
             self.store.append("run_stopped", {"reason": self.stop_reason})

@@ -330,7 +330,7 @@ async def test_custom_catalog_controls_candidates_limits_and_search(tmp_path):
         Settings(tmp_path, tmp_path / "state", model_catalog=path)
 
 
-@pytest.mark.parametrize("cap, expected", [("0.06", False), ("0.2", True)])
+@pytest.mark.parametrize("cap, expected", [("0.02", False), ("0.06", True), ("0.2", True)])
 async def test_worker_first_request_uses_dispatch_reservation(tmp_path, cap, expected):
     from decimal import Decimal
 
@@ -344,10 +344,13 @@ async def test_worker_first_request_uses_dispatch_reservation(tmp_path, cap, exp
     )
     swarm = create_app(settings).state.swarm
     models = []
+    worker_outputs = []
 
     def respond(request):
         body = json.loads(request.content)
         models.append(body["model"])
+        if body["model"] == "gpt-6.2-sol":
+            worker_outputs.append(body["max_output_tokens"])
         calls = []
         if len(models) == 1:
             calls.append(
@@ -377,6 +380,8 @@ async def test_worker_first_request_uses_dispatch_reservation(tmp_path, cap, exp
         assert result.status == "completed"
         assert len(swarm.agents) == (2 if expected else 1)
         assert ("gpt-6.2-sol" in models) is expected
+        if cap == "0.06":
+            assert 1024 <= worker_outputs[0] < settings.output_tokens
         assert result.mission_usage.calls == len(models)
         assert all(member["status"] == "completed" for member in swarm.agents.values())
     finally:
@@ -399,7 +404,7 @@ async def test_model_context_ceiling_applies_to_lead_and_restoration(tmp_path):
     swarm.provider.client = httpx.AsyncClient(transport=httpx.MockTransport(reject))
     try:
         lead = swarm.create_agent("Lead", "Coordinator")["id"]
-        result = await swarm.run_task(lead, "Inspect the files")
+        result = await swarm.run_task(lead, "Inspect the files" * 1200)
         assert not sent
         assert result.status == "blocked"
         assert swarm.state()["agents"][0]["context_limit"] == 4096

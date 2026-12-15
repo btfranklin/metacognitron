@@ -119,6 +119,17 @@ opaque reasoning data. It does not use a stored server conversation. Token count
 local tokenizer cache, or UTF-8 bytes when that cache is absent. Framing and output reserves
 are included. Counts remain estimates; actual API usage is stored separately.
 
+The output setting is a ceiling for each request. If the full reply would exceed
+the context or available funds, the engine reduces the reply limit for that
+request. It checks the price again for the selected route, including hosted
+search when active. It stops before dispatch if it cannot reserve 1,024 output
+tokens or the configured maximum, whichever is smaller. The next turn starts
+with the original ceiling. The team still reserves funds under its budget lock.
+
+A short notice shows the calls, active time and funds left before the request.
+The engine omits the notice if it would prevent the request. The notice does
+not change the protected task or the agent's working notes.
+
 ## Swarm and interface
 
 Each agent has a persistent identity and a reference to its current assignment.

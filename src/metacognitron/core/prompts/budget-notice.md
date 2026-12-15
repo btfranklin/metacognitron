@@ -1,2 +1,2 @@
-The complete request, tool definitions, and output reserve use about {estimated} of {limit} tokens.
-Keep the next result small.
+With the full output reserve this request needs about {estimated} of {limit} tokens.
+The reply may be limited. Keep the next result small.

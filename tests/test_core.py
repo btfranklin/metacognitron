@@ -554,16 +554,68 @@ async def test_cost_limit_reserves_full_request_before_provider_call(tmp_path: P
 
 @pytest.mark.asyncio
 async def test_unspecified_tier_still_reserves_the_higher_rate(tmp_path: Path) -> None:
-    provider = FakeProvider([])
+    provider = FakeProvider([reply("fits", text="Done")])
     engine = setup(tmp_path, provider, limits=Limits(max_cost_usd=Decimal("0.003")))
     engine.token_counter = lambda _: 1000
+    await engine.step()
+    assert provider.requests[0].max_output_tokens == 2750
+    assert engine.limits.output_tokens == 4096
+    assert engine.calls_used == 1
+    logged = next(e for e in engine.store.events() if e["kind"] == "model_request")
+    assert logged["payload"]["max_output_tokens"] == 2750
 
-    with pytest.raises(RunLimitError, match=r"run cost limit leaves \$0.003000") as error:
+
+@pytest.mark.asyncio
+async def test_context_shrinks_after_tool_result_and_recovers(tmp_path):
+    call = ToolCall("write", "mutate", {"data": "x" * 6400})
+    provider = FakeProvider([reply("first", [call]), reply("last", text="Delivered")])
+    tools = FakeTools("saved once")
+    engine = setup(tmp_path, provider, tools, Limits(context_tokens=6000, output_tokens=4096))
+    assert await engine.run() == "Delivered"
+    assert tools.calls == 1 and engine.calls_used == 2
+    assert provider.requests[0].max_output_tokens == 4096
+    request = provider.requests[1]
+    assert 1024 <= request.max_output_tokens < 4096
+    assert engine.request_token_estimate(request) == engine.limits.context_tokens
+    assert request.input[-1]["type"] == "function_call_output"
+    assert engine.store.read_artifact(engine.store.action_records()[0]["artifact"]) == "saved once"
+    assert "shorten your notes" in str(request.input)
+    assert engine.limits.output_tokens == 4096
+
+
+@pytest.mark.asyncio
+async def test_floor_and_optional_notice_with_protected_context(tmp_path):
+    engine = setup(tmp_path, FakeProvider([]), limits=Limits(context_tokens=6000))
+    request = engine._model_request()
+    margin = 256 + 8 * (len(request.input) + len(request.tools))
+    engine.token_counter = lambda _: 6000 - margin - 1024
+    fitted = engine._request(dispatch=True)
+    assert fitted.input == request.input
+    assert fitted.max_output_tokens == 1024
+    engine.token_counter = lambda _: 6000 - margin - 1023
+    with pytest.raises(RunLimitError, match="minimum reply"):
         await engine.step()
+    assert engine.calls_used == 0
 
-    assert "$0.004346" in str(error.value)
-    assert "web search" not in str(error.value)
-    assert provider.requests == []
+
+@pytest.mark.asyncio
+async def test_reduced_budget_keeps_hosted_search_fee_and_team_limit(tmp_path):
+    class Quoted(FakeProvider):
+        def swarm_budget(self):
+            return Decimal("0.2512")
+
+        def reservation(self, request):
+            assert request.web_search
+            return Decimal("0.10") + Decimal(request.max_output_tokens) / 10000, Decimal("0.10")
+
+    provider = Quoted([reply("ok", text="Done")])
+    engine = setup(tmp_path, provider, limits=Limits(max_calls=1))
+    engine.web_search = True
+    await engine.step()
+    request = provider.requests[0]
+    assert request.max_output_tokens == 1512
+    assert "calls left 1" in str(request.input) and "USD 0.251200" in str(request.input)
+    assert engine.limits.output_tokens == 4096
 
 
 @pytest.mark.asyncio

@@ -59,6 +59,21 @@ The default pilot uses Gemini 4 Hydrogen directly through Google. Configure the 
 
 For a direct OpenAI pilot, use the same `--pilot-model` option with `plan`, `offline` and `pilot`. Use `gpt-6.3-astra` for USD 7 per mission and USD 112 total, or `gpt-6.2-sol` for USD 3 per mission and USD 48 total. Each pilot needs its own matching offline qualification. The model stays fixed for the lead, workers and automatic summaries.
 
+Use `--profiles D H` with `--pilot-model` to select the solo and team profiles
+with editable notes and structured tools. Each selected profile runs on both
+workloads in the original order. Pass the same options to `plan`, `offline`
+and `pilot`. The following plan contains four missions with a combined cap
+of USD 12. It makes no provider requests.
+
+```sh
+pdm run research plan --pilot-model gpt-6.2-sol --profiles D H
+```
+
+Each phase shows agents the remaining shared allowance. The Activity view and
+`phase_limit` events distinguish call, time and cost limits. Cost events show
+the required reserve, funds already reserved and the shortfall. A subset
+cannot support the full eight-profile analysis. Compare its individual results.
+
 Review the output of `pdm run research plan` and the offline results before spending money. A live command requires `--allow-paid`, a sufficient `--max-usd` and `--qualification` with the matching completed offline directory. The limit applies to one invocation. Prices use the repository rate table. Verify model availability and rates before paid work. Actual invoices can differ. The harness stops on unknown charges, unexpected model identity or infrastructure failure. Preserve the stopped campaign. Do not repeat an uncertain action.
 
 Use `pdm run research pilot` with these flags only after approval. Review feasibility, completion rates, verification effort, actual costs and failure causes before confirmation. Use `pdm run research plan --confirm --repeats 5` to inspect the first held-out matrix. Use `run` with the same options and the explicit live flags for a separately approved study. Confirmation requires at least five blocks. The seed offset separates the default pilot and confirmation cases. Do not reuse development seeds for acceptance.

@@ -184,7 +184,7 @@ async def test_interfaces(tmp_path, profile):
             assert ("delegate_task" in names) == (spec["agents"] > 1)
         engine = s.engines[s.lead]
         engine.request_token_estimate = lambda request=None: 30000
-        warning = engine._request().input[-1]
+        warning = engine._request(dispatch=True).input[-1]
         assert warning["role"] == "developer"
         assert "30000" in warning["content"]
         assert (
@@ -221,7 +221,7 @@ async def test_lab_preserves_product_instructions_for_lead_and_worker(tmp_path, 
             team._new_agent("Verifier", "Worker"), "Check independent evidence", {}, lead
         )
         engine.request_token_estimate = lambda request=None: 30000
-        return engine._request(), child._request()
+        return engine._request(dispatch=True), child._request(dispatch=True)
 
     try:
         lead, worker = requests(live)
@@ -239,7 +239,10 @@ async def test_lab_preserves_product_instructions_for_lead_and_worker(tmp_path, 
                         lab.instructions
                         == native.instructions + "\n\n" + trial._task_tools("test").prompt().strip()
                     )
-                assert test_lead.input[-1] == lead.input[-1]
+                # Runtime allowances differ, but the context warning must match.
+                assert test_lead.input[-1]["content"].splitlines()[2:] == (
+                    lead.input[-1]["content"].splitlines()[2:]
+                )
                 assert "Check independent evidence" in test_worker.input[1]["content"]
             finally:
                 await trial.close()
@@ -328,6 +331,9 @@ async def test_phase_cap_keeps_workspace_and_context(tmp_path):
         assert await s.phase_run(1, "First", {})
         engine = s.engines[s.lead]
         assert engine.stop_reason == "Phase allowance reached"
+        timeline = list(map(json.loads, (tmp_path / "timeline.jsonl").read_text().splitlines()))
+        limit = next(e["payload"] for e in timeline if e["kind"] == "phase_limit")
+        assert limit["constraint"] == "calls" and limit["calls_used"] == limit["call_cap"] == 1
         assert s.files == {"notes": b"important"}
         assert await s.phase_run(2, "Next", {})
         assert s.engines[s.lead] is engine
@@ -380,3 +386,55 @@ def test_tampered_snapshot_rejected(tmp_path):
     (tmp_path / "objects" / ("a" * 64)).write_bytes(b"changed")
     with pytest.raises(ValueError, match="Modified evidence"):
         snapshot(tmp_path, name)
+
+
+def test_selected_pilot_requires_exact_profiles_and_spend(tmp_path, monkeypatch):
+    from experiments import __main__ as cli
+
+    model = "gpt-6.2-sol"
+    rows = pilot_rows(model, profiles=["D", "H"])
+    assert rows == [t for t in pilot_rows(model) if t["profile"] in ("D", "H")]
+    assert len(rows) == 4
+    args = SimpleNamespace(
+        allow_paid=True, max_usd=Decimal(12), command="pilot", profiles=["D", "H"],
+        study="main", repeats=1, confirm=False, qualification=tmp_path,
+    )
+    monkeypatch.setattr(cli, "image_id", lambda: "test")
+    for name in ("complete", "checks"):
+        (tmp_path / f"{name}.json").write_text("{}")
+    manifest = dict(
+        mode="offline", source=cli.fingerprint(), image="test", study="main", trials=rows
+    )
+    (tmp_path / "manifest.json").write_text(json.dumps(manifest))
+    require_budget(args, rows)
+    for bad in (rows[:-1], [rows[1], *rows[1:]], [dict(rows[0], calls=200), *rows[1:]]):
+        with pytest.raises(SystemExit, match="bounded"):
+            require_budget(args, bad)
+    args.max_usd -= 1
+    with pytest.raises(SystemExit, match="Live calls disabled"):
+        require_budget(args, rows)
+    with pytest.raises(ValueError):
+        pilot_rows(model, profiles=[])
+
+
+async def test_phase_cost_and_deadline_diagnostics(tmp_path):
+    team = TrialTeam(tmp_path, row("D"), "", Fake())
+    try:
+        team.lead = team.create_agent("Lead", "Coordinator")["id"]
+        await team.phase_run(1, "First", {})
+        engine = team.engines[team.lead]
+        team.reserved_usd = Decimal("0.10")
+        team.settings.swarm_budget = Decimal("0.101")
+        with pytest.raises(RunLimitError, match="Phase allowance"):
+            engine._request(dispatch=True)
+        team.deadline = 0
+        with pytest.raises(RunLimitError, match="Phase allowance"):
+            engine.provider.check_phase()
+        events = [json.loads(t) for t in (tmp_path / "timeline.jsonl").read_text().splitlines()]
+        cost, deadline = [e["payload"] for e in events if e["kind"] == "phase_limit"]
+        assert cost["constraint"] == "cost" and Decimal(cost["reserved_usd"]) == Decimal("0.10")
+        assert Decimal(cost["shortfall_usd"]) > 0
+        assert deadline["constraint"] == "time" and deadline["seconds_remaining"] < 0
+        assert team.dispatched == 1
+    finally:
+        await team.close()

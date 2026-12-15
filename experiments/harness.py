@@ -23,18 +23,33 @@ from .scripted import BoundScript, Script
 class TrialProvider(BudgetedProvider):
     swarm: "TrialTeam"
 
+    def check_phase(self, amount=Decimal(0)):
+        s = self.swarm
+        seconds = s.deadline - time.monotonic()
+        available = self.swarm_budget()
+        if s.dispatched >= s.call_cap:
+            constraint = "calls"
+        elif seconds <= 0:
+            constraint = "time"
+        elif amount > available:
+            constraint = "cost"
+        else:
+            return
+        s.note(self.agent_id, "phase_limit", dict(
+            constraint=constraint, calls_used=s.dispatched, call_cap=s.call_cap,
+            seconds_remaining=round(seconds, 3), available_usd=str(available),
+            reserved_usd=str(s.reserved_usd), required_usd=str(amount),
+            shortfall_usd=str(max(Decimal(0), amount - available)),
+        ))
+        raise RunLimitError("Phase allowance reached")
+
     async def complete(self, request):
         s = self.swarm
         amount, _ = self.reservation(request)
         # No await between admission and the underlying provider's reservation.
         if s.fatal:
             raise RunLimitError(s.fatal)
-        if (
-            s.dispatched >= s.call_cap
-            or time.monotonic() >= s.deadline
-            or self.swarm_budget() < amount
-        ):
-            raise RunLimitError("Phase allowance reached")
+        self.check_phase(amount)
         s.dispatched += 1
         try:
             reply = await super().complete(request)
@@ -70,12 +85,30 @@ class TrialEngine(Engine):
             return self._save_action(call, "rejected", "Tool unavailable.")
         return await super()._run_tool(call)
 
+    def _resources(self) -> tuple[int, float]:
+        calls, seconds = super()._resources()
+        if isinstance(self.provider, TrialProvider):
+            team = self.provider.swarm
+            calls = min(calls, team.call_cap - team.dispatched)
+            seconds = min(seconds, team.deadline - time.monotonic())
+        return calls, seconds
+
+    def _check_limits(self, request, *, inform=False):
+        try:
+            return super()._check_limits(request, inform=inform)
+        except RunLimitError as exc:
+            if (
+                isinstance(self.provider, TrialProvider)
+                and exc.scope == "team"
+                and exc.required_usd is not None
+            ):
+                self.provider.check_phase(exc.required_usd)
+            raise
+
     async def _step(self):
         provider = self.provider
         if isinstance(provider, TrialProvider):
-            team = provider.swarm
-            if team.dispatched >= team.call_cap or time.monotonic() >= team.deadline:
-                raise RunLimitError("Phase allowance reached")
+            provider.check_phase()
         if self.summary:
             used = self.request_token_estimate() - self.limits.output_tokens
             if used >= (self.limits.context_tokens - self.limits.output_tokens) * 0.75:

@@ -19,8 +19,15 @@ from .sandbox import ROOT, image_id, run
 PILOT_LIMITS = {"gemini-4-hydrogen": 4, "gpt-6.3-astra": 7, "gpt-6.2-sol": 3}
 
 
-def pilot_rows(model, seed=None):
-    return [dict(t, model=model, dollars=PILOT_LIMITS[model]) for t in design(seed=seed)]
+def pilot_rows(model, seed=None, profiles=None):
+    rows = design(seed=seed)
+    selected = {t["profile"] for t in rows} if profiles is None else set(profiles)
+    if not selected or not selected <= {t["profile"] for t in rows}:
+        raise ValueError("Select one or more existing pilot profiles.")
+    return [
+        dict(t, model=model, dollars=PILOT_LIMITS[model])
+        for t in rows if t["profile"] in selected
+    ]
 
 
 async def validate():
@@ -55,14 +62,13 @@ def require_budget(args, rows):
         args.study != "main"
         or args.repeats != 1
         or args.confirm
-        or len(rows) != 16
+        or not rows
         or rows[0]["model"] not in PILOT_LIMITS
-        or any(
-            t["model"] != rows[0]["model"] or t["dollars"] != PILOT_LIMITS[rows[0]["model"]]
-            for t in rows
+        or rows != pilot_rows(
+            rows[0]["model"], rows[0]["fixture"], getattr(args, "profiles", None)
         )
     ):
-        raise SystemExit("The pilot is one bounded main block.")
+        raise SystemExit("The pilot must match the bounded profiles on both workloads.")
     if args.command == "run" and not args.confirm:
         raise SystemExit("Use --confirm with at least five held-out blocks.")
     if not args.qualification:
@@ -91,12 +97,18 @@ async def main():
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--pilot-model", choices=PILOT_LIMITS)
+    parser.add_argument(
+        "--profiles", nargs="+", choices=list("ABCDEFGH"),
+        help="Run only these pilot profiles on both workloads. Requires --pilot-model.",
+    )
     parser.add_argument("--allow-paid", action="store_true")
     parser.add_argument("--max-usd", type=Decimal)
     parser.add_argument("--qualification", type=Path)
     parser.add_argument("--confirm", action="store_true", help="Reserve held-out fixtures")
     parser.add_argument("--reviews", type=Path)
     args = parser.parse_args()
+    if args.profiles and not args.pilot_model:
+        parser.error("--profiles requires --pilot-model")
     if args.pilot_model and (
         args.command not in ("plan", "offline", "pilot")
         or args.study != "main"
@@ -129,7 +141,7 @@ async def main():
         print(report(root, args.reviews))
         return
     rows = (
-        pilot_rows(args.pilot_model, args.seed)
+        pilot_rows(args.pilot_model, args.seed, args.profiles)
         if args.pilot_model
         else design(args.study, args.repeats, args.seed, args.confirm)
     )

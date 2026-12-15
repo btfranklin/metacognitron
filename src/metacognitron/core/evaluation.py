@@ -403,7 +403,7 @@ class _ThresholdSummarizer:
             model=engine.model,
         )
         try:
-            engine._check_limits(request)
+            request = engine._check_limits(request)
         except RunLimitError as exc:
             engine.done = True
             engine.stop_reason = str(exc)

@@ -272,7 +272,7 @@ class Swarm:
                 worker.model = model
                 worker.limits = self._limits(options)
                 agent["context_limit"] = worker.limits.context_tokens
-                return worker._request()
+                return worker._request(dispatch=True)
 
             try:
                 async with self.delegation_lock:
