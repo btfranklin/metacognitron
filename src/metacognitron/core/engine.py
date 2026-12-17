@@ -339,19 +339,20 @@ class Engine:
     async def wait_while_paused(self, signal: asyncio.Event) -> None:
         """Wait for an explicit pause to end without using the active run time."""
         timeout = self._turn_timeout
-        if timeout is None:
-            await signal.wait()
-            return
-        if self._time_limit_reached():
+        if timeout is not None and self._time_limit_reached():
             raise ToolRejectedError("Run time limit reached before dispatch.")
         if signal.is_set():
             return
-        self._stop_turn_clock()
-        timeout.reschedule(None)
+        if timeout is not None:
+            self._stop_turn_clock()
+            timeout.reschedule(None)
         try:
-            await signal.wait()
+            # A resume can wake this waiter and be revoked before it runs.
+            while not signal.is_set():
+                await signal.wait()
         finally:
-            self._start_turn_clock(timeout)
+            if timeout is not None:
+                self._start_turn_clock(timeout)
 
     def _check_remaining_budget(self) -> Decimal | None:
         if self.calls_used >= self.limits.max_calls:

@@ -24,7 +24,7 @@ async def execute_assignment(swarm: Swarm, owner: Agent, engine: Engine) -> RunR
     try:
         await engine.checkpoint()
         while not engine.done:
-            await swarm.pause_signals[agent_id].wait()
+            await engine.wait_while_paused(swarm.pause_signals[agent_id])
             if agent["status"] == "cancelled":
                 break
             for text in agent.pop("pending_user_messages", []):

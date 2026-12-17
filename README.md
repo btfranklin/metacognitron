@@ -186,3 +186,5 @@ pdm build
 ```
 
 The Python check uses Perfect Doc, Ruff, mypy, and pytest. Install Perfect Doc on the host. See the [workbench guide](https://github.com/btfranklin/metacognitron/blob/main/docs/workbench.md) for browser setup and checks, the [implementation guide](https://github.com/btfranklin/metacognitron/blob/main/docs/implementation.md) for recovery and storage, and the [evaluation guide](https://github.com/btfranklin/metacognitron/blob/main/docs/evaluation.md) for benchmark use.
+
+The offline Hypothesis tests generate sequences of context edits, restarts, team assignments, and budget reservations. They use scripted providers and a fresh temporary workspace for each example. Run them separately with `pdm run pytest tests/test_stateful.py --hypothesis-show-statistics`. Hypothesis reduces a failure to a short sequence of steps and saves examples locally in `.hypothesis/` for the next run.

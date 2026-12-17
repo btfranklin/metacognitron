@@ -70,7 +70,9 @@ def send_user_message(swarm: Swarm, agent_id: str, text: str) -> None:
         agent["run_corrections"].append(text)
     owner.messages.append({"role": "user", "text": text, "time": datetime.now(UTC).isoformat()})
     engine = swarm.engines.get(agent_id)
-    if engine is not None and not engine.done:
+    # A follow-up can queue a message and wake the engine before its first step.
+    # Keep later corrections behind it until execution drains the queue.
+    if engine is not None and not engine.done and not agent.get("pending_user_messages"):
         engine.steer(text)
     else:
         agent.setdefault("pending_user_messages", []).append(text)

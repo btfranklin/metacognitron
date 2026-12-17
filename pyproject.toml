@@ -40,7 +40,13 @@ workbench = [
 metacognitron = "metacognitron.swarm.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=9.1.1", "pytest-asyncio>=1.4.0", "ruff>=0.16.10", "mypy>=2.4.0"]
+dev = [
+    "pytest>=9.1.1",
+    "pytest-asyncio>=1.4.0",
+    "ruff>=0.16.10",
+    "mypy>=2.4.0",
+    "hypothesis>=6.177.0",
+]
 
 [build-system]
 requires = ["pdm-backend>=2.5.0"]

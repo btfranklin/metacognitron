@@ -319,3 +319,40 @@ async def test_follow_up_does_not_guess_missing_workspace_settings(tmp_path):
         swarm.send_user_message(agent["id"], "Continue")
     assert len(provider.requests) == 1
     await swarm.close()
+
+
+async def test_resume_immediately_paused_again_keeps_next_request_parked(tmp_path):
+    provider = Provider()
+    swarm = Swarm(settings(tmp_path), provider)
+    try:
+        lead = swarm.create_agent("Lead", "Builder")["id"]
+        swarm.start_task(lead, "Check the result")
+        swarm.control(lead, "pause")
+        await asyncio.sleep(0)  # Park the job on the pause signal.
+        swarm.control(lead, "resume")
+        swarm.control(lead, "pause")
+        await asyncio.sleep(0)
+        assert not provider.requests
+        assert swarm.get_agent(lead)["status"] == "paused"
+        swarm.control(lead, "resume")
+        await finish(swarm, lead)
+        assert len(provider.requests) == 1
+    finally:
+        await swarm.close()
+
+
+async def test_followup_corrections_reach_provider_in_arrival_order(tmp_path):
+    provider = Provider()
+    swarm = Swarm(settings(tmp_path), provider)
+    try:
+        lead = swarm.create_agent("Lead", "Builder")["id"]
+        await swarm.run_task(lead, "Check the result")
+        swarm.send_user_message(lead, "Use red.")
+        swarm.send_user_message(lead, "Correction, use blue.")
+        await finish(swarm, lead)
+        prompt = provider.requests[-1].input[0]["content"]
+        assert prompt.endswith(
+            "User correction: Use red.\n\nUser correction: Correction, use blue."
+        )
+    finally:
+        await swarm.close()

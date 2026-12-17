@@ -160,7 +160,8 @@ class TeamTools:
         if signal:
             engine = self.swarm.engines.get(self.agent_id)
             if engine is None:
-                await signal.wait()
+                while not signal.is_set():
+                    await signal.wait()
             else:
                 await engine.wait_while_paused(signal)
         available = {tool["name"] for tool in self.definitions()}
