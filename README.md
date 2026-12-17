@@ -10,6 +10,8 @@ Metacognitron adapts the technique of letting an agent edit the working context
 that it receives on its next model call. The technique comes from Rulin Shao
 et al. (2026). [Context Language Models](https://arxiv.org/abs/2609.37725)
 
+See [who controls working context](https://github.com/btfranklin/metacognitron/blob/main/docs/context-ownership.md) for the division of responsibility between the agent, harness and application.
+
 ## Install
 
 Use Python 3.14 or later. Install the published package with pip.
@@ -65,6 +67,16 @@ asyncio.run(main())
 Pass `completion_validator=` to check a proposed final answer. The callback receives the answer text. Return `None` to accept it or a reason string to request a correction within the remaining run budget. A validator exception stops the run. Supply the same validator when you resume an unfinished run.
 
 Use `await agent.step()` when your application controls individual turns. Use `Engine.resume(...)` with the same run ID, agent ID, store, ledger, and tools to load a checkpoint. Wait for each call to `step()` or `run()` to finish before you start another call on the same engine. Resume uses the saved limits. You can supply stricter limits. For an unfinished checkpoint without saved limits, supply the original limits. Supply the original completion guard and validator if the unfinished run used them. The time limit counts active turns. Inspect stopped runs before retrying. Requests and tool outputs can contain private data. Choose a storage directory with the same access controls as the source data.
+
+## Limit OpenAI cache writes
+
+For direct OpenAI models that support [explicit prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching),
+pass `cache_header_only=True` to `OpenAIProvider`. This lets the provider reuse
+the initial instructions and tools while keeping changing notes and tool
+results out of cache writes. Automatic caching remains the default.
+For a team, use `Settings(..., openai_cache_header_only=True)` or set
+`METACOGNITRON_OPENAI_CACHE_HEADER_ONLY=true` when using `Settings.load()`.
+Google and OpenRouter routes ignore this setting.
 
 ## Enable hosted web search
 

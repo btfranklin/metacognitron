@@ -216,3 +216,27 @@ async def test_replay_fits_original_quote_without_invoking_provider(tmp_path):
         assert swarm.ledger.summary()["calls"] == 0
     finally:
         await swarm.close()
+
+
+def test_identical_artifact_page_across_different_limits_and_intervening_reads():
+    watch = ProgressWatch()
+    for i, limit in enumerate([2200, 1600, 1500]):
+        if i:
+            watch.observe(ToolCall(f"other-{i}", "read_file", {"path": str(i)}), "other")
+        watch.observe(
+            ToolCall(str(i), "read_artifact", {"reference": "artifact:x", "limit": limit}),
+            "unchanged evidence" * 24,
+        )
+        if i < 2:
+            assert watch.pending is None
+    assert watch.pending == "repeated_inspection"
+
+
+def test_increasing_artifact_limit_with_new_information_is_progress():
+    watch = ProgressWatch()
+    for i in range(1, 9):
+        watch.observe(
+            ToolCall(str(i), "read_artifact", {"reference": "artifact:x", "limit": i * 100}),
+            "a" * (i * 100),
+        )
+        assert watch.pending is None

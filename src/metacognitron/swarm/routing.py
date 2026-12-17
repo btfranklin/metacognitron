@@ -106,6 +106,7 @@ class ModelRoutes:
                 self.settings.base_url,
                 self.settings.organization,
                 self.client,
+                cache_header_only=self.settings.openai_cache_header_only,
             )
             reply = await provider.complete(replace(request, model=native))
         else:

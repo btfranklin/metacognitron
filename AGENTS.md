@@ -6,6 +6,9 @@ This project has two runtimes: the Python agent core and swarm service, and the 
 - `src/metacognitron/core/` owns context edits, requests, checkpoints, artifacts, and expenses. Keep it independent of the web service.
 - `src/metacognitron/swarm/` owns coding tools, agent scheduling, shared state, and HTTP events.
 - `web/` owns the Three.js scene and user controls. Render real server state.
+- Before changing agent behavior, read [who controls working context](docs/context-ownership.md).
+  Preserve the agent’s control over working notes and task strategy. Keep task-specific
+  acceptance rules in the application or evaluator.
 - Store authored model prompts in packaged Markdown files.
 - Preserve user instructions, original results, and action outcomes outside editable context.
 - Never replay an action whose recorded outcome is unknown. Let the user inspect it.

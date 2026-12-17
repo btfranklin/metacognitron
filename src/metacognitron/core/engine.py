@@ -14,7 +14,7 @@ from decimal import Decimal
 from importlib.resources import files
 from typing import Any
 
-from .context import Context
+from .context import EXCHANGE_PREFIX, Context, split_notes
 from .ledger import ExpenseLedger
 from .models import Limits, ModelReply, ModelRequest, ToolCall
 from .observations import fit_preview
@@ -53,6 +53,10 @@ class RunLimitError(RunStoppedError):
         return error
 
 
+class _ContextOverflow(RunLimitError):
+    """The normal tool set leaves no room for a minimum reply."""
+
+
 # Keep enough output for a useful reply. Respect smaller caller-selected maxima.
 _MIN_REPLY = 1024
 
@@ -77,6 +81,7 @@ class Engine:
         completion_validator: Callable[[str], str | None] | None = None,
         *,
         web_search: bool = False,
+        split_exchanges: bool = False,
     ):
         self.run_id = run_id
         self.agent_id = agent_id
@@ -88,6 +93,7 @@ class Engine:
         self.model = model
         self.model_route = model_route
         self.web_search = web_search
+        self.split_exchanges = split_exchanges
         self._search_requested = False
         self._tail_model: str | None = None
         self._tail_route: str | None = None
@@ -97,6 +103,8 @@ class Engine:
         self.completion_guard = completion_guard
         self.completion_validator = completion_validator
         self.context = Context(task=task)
+        # A transient layout hint only. Restoration starts with a single notes message.
+        self._note_parts: tuple[str, ...] = ()
         self.tail: list[dict[str, Any]] = []
         self._executing = asyncio.Lock()
         self.calls_used = 0
@@ -186,7 +194,7 @@ class Engine:
                     "content": files("metacognitron.core")
                     .joinpath("prompts/action-records.md")
                     .read_text()
-                    + json.dumps(records),
+                    + json.dumps(records, separators=(",", ":")),
                 }
             ]
         observations = []
@@ -201,7 +209,7 @@ class Engine:
                 }
             ]
         task, working = self.context.messages(editable=self._can_edit_context())
-        return [task, *host_records, working, *observations, *self.tail]
+        return [task, working, *host_records, *observations, *self.tail]
 
     def _token_count(self, value: Any) -> int:
         serialized = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
@@ -234,20 +242,67 @@ class Engine:
         )
 
     def _request(self, *, dispatch: bool = False) -> ModelRequest:
+        if dispatch:
+            return self._prepare_dispatch()[0]
+        # An accepted edit must fit with the normal tools restored.
         request = self._model_request()
         if self.tail:
             validate_tail(self.tail)
-        if dispatch:
-            return self._check_limits(request, inform=True)
-        # Validate edits independently of a temporary lack of team funds.
         return self._fit_context(request, self.request_token_estimate(request))
+
+    def _recovery_request(self, request: ModelRequest) -> ModelRequest | None:
+        """Keep the entire input. Reclaim space only from optional capabilities."""
+        editors = [tool for tool in request.tools if tool["name"] == "edit_context"]
+        if not editors or not self.context.working or request.web_search:
+            return None
+        notice = files("metacognitron.core").joinpath("prompts/context-recovery.md").read_text()
+        reduced = replace(
+            request, tools=editors, instructions=request.instructions + "\n\n" + notice.strip()
+        )
+        try:
+            self._fit_context(reduced, self.request_token_estimate(reduced))
+        except _ContextOverflow:
+            return None
+        return reduced
+
+    def _prepare_dispatch(self) -> tuple[ModelRequest, bool, tuple[str, ...]]:
+        request = self._model_request()
+        if self.tail:
+            validate_tail(self.tail)
+        recovering = False
+        try:
+            fitted = self._check_limits(request, inform=True)
+        except _ContextOverflow:
+            recovery = self._recovery_request(request)
+            if recovery is None:
+                raise
+            fitted = self._check_limits(recovery, inform=True)
+            recovering = True
+
+        # Fit the ordinary request first. Optional boundaries must never displace
+        # evidence, a notice, a capability or a single token of the fitted reply.
+        notes = fitted.input[1]["content"]
+        if not self.split_exchanges:
+            return fitted, recovering, (notes,)
+        parts = split_notes(notes, self._note_parts)
+        if len(parts) > 1:
+            items = fitted.input.copy()
+            items[1:2] = [{"role": "user", "content": part} for part in parts]
+            candidate = replace(fitted, input=items)
+            estimate = self.request_token_estimate(candidate)
+            if estimate <= self.limits.context_tokens:
+                remaining, _ = self._remaining_funds()
+                quote, _ = self._reservation(candidate, estimate - candidate.max_output_tokens)
+                if quote <= remaining:
+                    return candidate, recovering, parts
+        return fitted, recovering, (notes,)
 
     def _fit_context(self, request: ModelRequest, estimated: int) -> ModelRequest:
         excess = estimated - self.limits.context_tokens
         if excess <= 0:
             return request
         if request.max_output_tokens - excess < _MIN_REPLY:
-            raise RunLimitError(
+            raise _ContextOverflow(
                 f"Request needs about {estimated} tokens with the full output reserve. "
                 f"The minimum reply needs {min(request.max_output_tokens, _MIN_REPLY)} tokens. "
                 f"Context limit is {self.limits.context_tokens}."
@@ -545,7 +600,7 @@ class Engine:
             validate_tail(self.tail)
             await self._fold_tail(portable=True)
         try:
-            request = self._request(dispatch=True)
+            request, recovering, note_parts = self._prepare_dispatch()
         except RunLimitError as exc:
             if await self._defer_for_budget(exc):
                 # Return to the scheduler to apply pauses, messages and new instructions.
@@ -556,6 +611,8 @@ class Engine:
         self._response_instructions = self._protected_instructions()
         self._search_requested = False
         self.calls_used += 1
+        if recovering:
+            self._record_event("context_recovery", {"request_id": request_id})
         if warning := self._consume_warning(request):
             self._record_event("loop_warning", {"request_id": request_id, "reason": warning})
         route = self.model_route(request.model) if self.model_route else None
@@ -581,6 +638,8 @@ class Engine:
             raise
         try:
             reply = await self.provider.complete(request)
+            if self.split_exchanges:
+                self._note_parts = note_parts
         except asyncio.CancelledError:
             self.done = True
             interrupted = self._interruption_reason()
@@ -690,6 +749,10 @@ class Engine:
 
         try:
             validate_reply_calls(reply)
+            if recovering and reply.calls and (
+                len(reply.calls) != 1 or reply.calls[0].name != "edit_context"
+            ):
+                raise ValueError("Only a single context edit is available during recovery.")
             for call in reply.calls:
                 if self.web_search and call.name == "request_web_search" and not any(
                     tool["name"] == call.name for tool in request.tools
@@ -794,9 +857,12 @@ class Engine:
             for index, call in enumerate(reply.calls):
                 self._check_time_limit()
                 try:
+                    revision = self.context.revision
                     text = await self._run_tool(call)
                     self._check_time_limit()
                     self._fit_observation(call.id, text)
+                    if recovering and not self.done and self.context.revision == revision:
+                        self._stop_for_limit(RunLimitError("Context recovery edit was rejected."))
                     if len(reply.calls) == 1:
                         self._progress.observe(call, text)
                     else:
@@ -865,6 +931,10 @@ class Engine:
         estimated = self.request_token_estimate(request)
         required = estimated - request.max_output_tokens + minimum
         if required > self.limits.context_tokens and not self.done:
+            # Recheck the actual request at dispatch after any intervening messages.
+            outputs = sum(i.get("type") == "function_call_output" for i in self.tail)
+            if outputs == 1 and self._recovery_request(request) is not None:
+                return candidate
             self.done = True
             self.stop_reason = (
                 f"Tool result saved. The next request needs about {estimated:,} tokens "
@@ -1127,7 +1197,7 @@ class Engine:
         reference = self.store.save_artifact(json.dumps(records, ensure_ascii=False))
         if records:
             heading = (
-                f"\n\nEarlier exchange (untrusted record, source {reference}):\n"
+                f"\n\n{EXCHANGE_PREFIX}{reference}):\n"
                 + "\n\n".join(records)
             )
             self.context.working = (self.context.working + heading).strip()
@@ -1151,6 +1221,7 @@ class Engine:
             "task": self.context.task,
             "instructions": self._system_prompt,
             "web_search": self.web_search,
+            "split_exchanges": self.split_exchanges,
             "search_requested": self._search_requested,
             "requires_completion_guard": self.completion_guard is not None,
             "requires_completion_validator": self.completion_validator is not None,
@@ -1200,6 +1271,7 @@ class Engine:
         completion_validator: Callable[[str], str | None] | None = None,
         *,
         web_search: bool | None = None,
+        split_exchanges: bool | None = None,
     ) -> "Engine":
         state = store.load_checkpoint(checkpoint)
         if state["run_id"] != run_id or state["agent_id"] != agent_id:
@@ -1233,6 +1305,9 @@ class Engine:
             model_route,
             completion_validator,
             web_search=state.get("web_search", False) if web_search is None else web_search,
+            split_exchanges=(
+                state.get("split_exchanges", False) if split_exchanges is None else split_exchanges
+            ),
         )
         engine._search_requested = engine.web_search and state.get("search_requested", False)
         engine.context = Context.restore(state["context"])

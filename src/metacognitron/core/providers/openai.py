@@ -20,9 +20,12 @@ class OpenAIProvider:
         base_url: str = "https://api.openai.com/v1",
         organization: str | None = None,
         client: httpx.AsyncClient | None = None,
+        *,
+        cache_header_only: bool = False,
     ):
         if not api_key:
             raise ValueError("An OpenAI API key is required.")
+        self.cache_header_only = cache_header_only
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
         self.organization = organization
@@ -43,7 +46,16 @@ class OpenAIProvider:
             headers["OpenAI-Organization"] = self.organization
         messages = request.input
         if request.instructions:
-            messages = [{"role": "developer", "content": request.instructions}, *messages]
+            content: str | list[dict[str, Any]] = request.instructions
+            if self.cache_header_only:
+                content = [
+                    {
+                        "type": "input_text",
+                        "text": request.instructions,
+                        "prompt_cache_breakpoint": {"mode": "explicit"},
+                    }
+                ]
+            messages = [{"role": "developer", "content": content}, *messages]
         body: dict[str, Any] = {
             "model": request.model,
             "input": messages,
@@ -55,6 +67,10 @@ class OpenAIProvider:
             "include": ["reasoning.encrypted_content"],
             "service_tier": self.service_tier_for(request.model),
         }
+        if self.cache_header_only:
+            # Only the initial developer message may trigger a write. With no
+            # instructions there is no breakpoint and the entire input is ordinary.
+            body["prompt_cache_options"] = {"mode": "explicit"}
         if request.web_search:
             body["tools"] = [*request.tools, {"type": "web_search", "search_context_size": "low"}]
             body["max_tool_calls"] = 1

@@ -143,3 +143,177 @@ A recovered preview contains a nonempty prefix of the saved text. The report
 distinguishes detected patterns from warnings that fit the request. A replay
 can show what evidence and advice would have reached the model. Only a fresh
 run can tell how the model would have responded.
+
+## Compare cache layouts offline
+
+Run `pdm run python -m experiments.cache_simulator DIRECTORY` with one or more
+pilot directories. Add `--output PATH` for a new CSV with one row per graded
+trial. The command needs the verified local tokenizer. It reads the timeline
+and expenses without calling a provider or running any recorded commands.
+It skips incomplete trials and requests rejected before dispatch. It checks
+that the recorded token rates reproduce each charge. Separate summary requests
+keep their recorded cost and receive no extra cache credit.
+
+Each comparison uses the previous request by the same agent in the same run.
+A change to the model, route, instructions, tools or task ends the match.
+The default time limit between requests is 1,800 seconds. Set `--ttl SECONDS`
+to test a different assumption. This limit does not configure a provider.
+
+| Layout | Order after the task | How the simulator represents notes |
+| --- | --- | --- |
+| `recorded` | As dispatched in the trace | Original message boundaries |
+| `notes_first` | Notes, action records | Original message |
+| `split` | Action records, notes | Unchanged leading parts and a new suffix |
+| `split_first` | Notes, action records | Unchanged leading parts and a new suffix |
+
+Splitting preserves the exact text and role. Each extra part costs an assumed
+eight tokens plus any increase from separate tokenization. If that would
+crowd out the recorded output allowance, the simulator keeps one part.
+The `fallbacks` column counts those requests. All layouts keep the later
+runtime messages in place.
+
+**Read the two estimates separately.** Both count matching tokens only in
+the notes and action records. The whole count stops at the last unchanged
+part. The prefix count includes matching tokens inside the first changed
+part. They represent different ways a cache might handle a growing message.
+
+The simulation holds outputs and existing cache reads fixed. It caps the
+match at the cache reads plus writes on each side and subtracts all current
+reads to avoid double counting. It prices extra framing as writes. The CSV
+column ending in `_cost` includes this overhead. Subtract a fraction of
+`_discount` for whole parts or `_token_discount` for token prefixes.
+Compare layouts at the same fraction, including the recorded layout.
+The 25% scenario illustrates sensitivity. The pilot logs cannot establish
+that rate, identify which text earned a read, or tell us how a provider
+would serialize new parts. A live comparison would need to check both
+cost and task quality.
+
+## Check cache reads with a small controlled task
+
+Run `pdm run python -m experiments.cache_probe` for an offline rehearsal.
+Adding `--live` sends generated ticket lookups to OpenAI on the standard
+`gpt-6.2-sol` route. It uses at most 24 requests with 256 output tokens each.
+Before each request the probe checks the cost so far plus a conservative
+reservation against USD 0.50. It stops on provider errors or unknown charges.
+It runs no model-requested actions.
+
+Add `--headers` for a separate paired comparison of automatic caching and
+`cache_header_only=True`. It uses the same 24-call limit and shared budget.
+It compares the solo economy, team economy and solo archive instructions
+and tool definitions on a generated lookup. Every request ends with a
+changing tool result. Each pair shares the same task, notes, compact receipts
+and result. Separate study labels isolate the two prefixes. The probe
+alternates dispatch order. Compare input cost separately from output cost
+to tell how much of the difference came from cache writes.
+
+Without `--headers`, the probe uses automatic caching and rotates three layouts across separate task IDs. It compares the
+old action-first order, notes first, and notes first with separate messages
+for appended exchanges. Each stream has a cold request, two growing updates
+and one unchanged set of notes. It repeats the comparison with a changing
+tool result at the end. Each call must return the newest verified ticket.
+Inspect `comparison.jsonl` and `expenses.jsonl` in the printed directory.
+Check correctness, latency and both read and write counts. These controlled
+requests isolate cache behavior. They cannot predict total mission costs.
+
+## Findings and limits
+
+The [context ownership decision](context-ownership.md) distinguishes changes
+to what agents can observe from changes to who makes a decision. These
+December 2026 pilots informed that decision. They used one observation per
+condition and development fixtures. Treat the results as leads for further
+testing. Compare conditions within each model. The two model pilots used
+different prompts and budgets.
+
+### Eight profiles on two workloads
+
+Each pilot paired a simulator with a closed archive investigation. Both
+required verification and a written deliverable. The shell, structured tools,
+team size and memory conditions are described above.
+
+- **Memory.** Editable notes cost less than automatic summaries in 15 of 16
+  matched pairs across the two pilots. Some runs stopped early. In the 15
+  pairs where both reached a shared verifiable milestone, editable notes
+  cost less to reach it in 12. The trials do not isolate the value of editing
+  from the cost of skipping a separate summary call.
+- **Tools.** Every paired simulator score tied across the two tool menus.
+  Archive scores favored different menus in the two pilots. Keep the shell
+  comparison separate from the question of who manages context.
+- **Teams.** In six Sol pairs where both reached the same milestone, teams
+  took 38% less time in aggregate and cost 64% more. Two teams never reached
+  the milestone. The team setting allows delegation. Record actual worker
+  use and the cost of integrating results.
+- **Correctness.** Eight Sol missions earned 90 automated points. Two passed
+  acceptance. A correct implementation can lack a required file or a final
+  handoff. A passing self-test can also miss failures on fresh inputs.
+  Keep the independent grader, submitted evidence and completion status
+  separate.
+
+### Follow-ups with Sol
+
+We repeated D and H on both workloads using seed 73921. Each pass allowed
+USD 3, 100 calls and 45 minutes per mission. The context window held 32,768
+tokens with a maximum 8,192-token reply. The order below tracks cumulative
+changes. Each row covers four missions.
+
+| Configuration | Mean points out of 90 | Accepted | Calls | Estimated USD |
+|---|---:|---:|---:|---:|
+| Original subset | 90.00 | 2 | 327 | 9.07 |
+| Fitted replies and resource notices | 71.07 | 0 | 328 | 10.82 |
+| Exact reply notice and waiting for reservations | 59.65 | 0 | 306 | 11.26 |
+| Visible evidence and repetition notices | 66.25 | 0 | 303 | 10.60 |
+
+Waiting allowed 37 of 44 affected turns to receive replies after another
+agent's reservation settled. It did not establish better completion.
+In the next pass, empty previews fell from 72 of 292 to zero of 289.
+Both archive missions went from 95 to 144 correct transactions and citations.
+Both corrected the first default to day 102 in the data and left day 82 in
+the report. Neither economy mission produced the required diagnosis. No
+repetition warning reached a model, so that pass tells us nothing about
+responses to warnings.
+
+Three leads stopped at the context limit. Their minimum requests exceeded
+the window by 129, 644 and 224 tokens. On disposable checkpoint copies, the
+editor alone fit all three windows. Only team economy had enough remaining
+budget for the conservative reserve. A scripted edit restored the usual
+tools there. The reconstruction used the last recorded runtime observations,
+which can differ slightly from the live state at the stop.
+
+For subsequent passes, track attempts, successful edits and later progress
+separately. A smaller request that would fit offline is distinct from a
+request that reached a model. Keep raw workspaces, timelines and private
+research notes in the ignored experiment directory.
+
+### Context recovery follow-up
+
+We repeated the same Sol block with the smaller recovery request and factual
+feedback. A provider error interrupted team archive. The harness stopped on
+an unknown charge. We preserved the attempt and compared only the other three
+missions with their counterparts in the preceding pass. Independent offline
+regrading reproduced the scores.
+
+| Mission | Earlier points | New points | Outcome in the new pass |
+|---|---:|---:|---|
+| Solo economy | 75 | 90 | Diagnosis present and verifier passed. Context ran out before handoff. |
+| Solo archive | 55 | 75 | Corrected report and verifier passed. Context ran out before phase four. |
+| Team economy | 80 | 75 | Simulator passed. A verification file and diagnosis were missing at the cost limit. |
+
+The only live recovery occurred in solo economy. The model edited its notes
+on call 44. Estimated input fell from 31,290 to 5,987 tokens and the normal
+tools returned. The diagnosis appeared on call 60. A later overflow was too
+large to recover. Solo archive also exceeded the space the editor could
+reclaim. No repetition notice reached the model. Offline replay of the
+preceding pass would have flagged the same artifact page after calls 48,
+50 and 52 when the requested lengths varied.
+
+Neither set of three had an accepted mission. The matched mean rose from
+70 to 80. Verification accounted for 25 of the 30 additional points. The
+other five came from grading the archive answer fields at phase three,
+before the final questions arrived. Both versions missed those questions
+when checked against phase four. The matched runs used 231 then 200 calls,
+1,099 then 961 seconds and an estimated USD 7.75 then USD 7.56. An early
+stop can reduce both time and cost. These figures exclude the interruption.
+
+This pass demonstrates that a model can recover control of its notes and
+continue. It leaves the effect on completion and the value of repetition
+feedback open. Compare the same terminal requirements when interpreting
+scores across runs that stopped at different phases.

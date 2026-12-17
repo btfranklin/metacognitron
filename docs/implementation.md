@@ -13,6 +13,9 @@ its working Markdown through a tool. The harness uses the revised Markdown
 to build the next request and protects the original task, user corrections,
 and action records from those edits.
 
+See [who controls working context](context-ownership.md) for the design decision
+and the questions to ask when changing agent behavior.
+
 ## Required evidence
 
 - The agent core can run with a fake provider. An accepted edit changes the next request.
@@ -53,6 +56,32 @@ owns a `Context` and can run one turn with `await engine.step()`. Task tools exp
 A provider change converts the last tool exchange into portable observations.
 Auto Code uses portable observations on every turn because it can change
 the model during dispatch.
+
+The engine places the protected task and corrections first, then working notes,
+host action records, runtime observations, the resource notice and the intact
+tool exchange. A new action can change its receipt without changing the prefix
+through the notes. The provider adapter controls final serialization.
+
+The engine serializes the action list as compact JSON. This preserves all
+receipt fields while removing spaces between elements and around separators.
+Stored receipts and artifact contents stay unchanged.
+
+With `OpenAIProvider(..., cache_header_only=True)`, the Responses adapter
+uses explicit mode with one breakpoint at the end of the initial developer
+message. It places no breakpoint when the instructions are empty. A short
+prefix may receive no cache reads. Tasks, notes, action records and tool results
+remain in the request. Budget checks still allow for full cache writes and
+the ledger uses the provider's actual usage. See the
+[controlled comparison](research.md#check-cache-reads-with-a-small-controlled-task)
+for an offline rehearsal and a bounded live test.
+
+`Engine(..., split_exchanges=True)` also preserves earlier note boundaries as
+separate user messages when the host appends a labeled, untrusted exchange.
+This experimental option defaults to off. Concatenating the messages recovers
+the exact notes. A rewrite invalidates stale boundaries. The engine keeps one
+message if splitting would reduce the reply allowance or exceed the budget.
+A resumed run inherits the option unless overridden and starts with fresh
+boundaries. The engine assumes no cache discount during budget checks.
 
 Optional `request_observations` and `completion_guard` callbacks supply current runtime
 facts and hold a proposed final result when assigned work is still pending. The core does
@@ -95,12 +124,31 @@ hide the evidence, it can use optional reply space for up to 1,024 characters of
 the result. It still reserves the minimum reply and checks price before dispatch.
 If even a partial preview cannot fit, the receipt explains the lack of space.
 
+When a request cannot fit even with the minimum reply, the engine can omit
+all tool definitions except an existing `edit_context` tool for one turn.
+This requires nonempty working notes. The engine preserves the full input
+and adds a short explanation. A pending hosted search or an
+unavailable editor prevents this fallback. The engine also stops if a
+tool result overflows the window during a batch. The reduced request
+must fit and pass the usual budget checks. A `context_recovery` event links
+the attempt to its request ID.
+
+The agent can return a final answer subject to normal completion checks,
+or make one edit. The engine checks the edit against the next request with the
+usual tools restored. A rejected recovery edit stops the run. A tool outside
+the editor or a batch in the recovery reply stops before any action runs.
+No extra call allowance is granted. Recovery is recalculated after a restart
+from the saved notes, current observations and last exchange.
+
 The engine remembers fingerprints from up to six consecutive single-tool turns.
 It looks for three matching inspections, a pair repeated three times, similar
 commands separated by a read of the first result, or two rejected context edits.
+Three reads of the same artifact at the same offset within that history
+also count when each returns the same 100 or more characters. Changing
+the requested length alone does not make identical evidence new.
 For commands with different arguments it compares hashes of substantial output
 lines. This heuristic can flag a deliberate recheck. The next affordable resource
-notice can suggest a change of approach. A delivered notice records a
+notice reports the observation. A delivered notice records a
 `loop_warning` event. It leaves tool access and completion rules unchanged.
 A new instruction, an accepted edit, a tool outside the inspection list or a
 batch of calls clears the history. Checkpoints retain the fingerprints and

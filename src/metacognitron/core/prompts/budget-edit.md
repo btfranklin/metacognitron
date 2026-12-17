@@ -1,1 +1,1 @@
-If more work remains, shorten your notes now. Preserve exact evidence references and open issues.
+You can shorten your notes with a context edit. Saved results remain available by reference.

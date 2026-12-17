@@ -35,6 +35,7 @@ class Settings:
     auto_code_models: tuple[str, ...] = ()
     google_key: str = field(default="", repr=False)
     openrouter_key: str = field(default="", repr=False)
+    openai_cache_header_only: bool = False
 
     def __post_init__(self) -> None:
         self.catalog = load_catalog(self.model_catalog)
@@ -69,6 +70,9 @@ class Settings:
             state_dir=(root / value("METACOGNITRON_STATE_DIR", ".metacognitron")).resolve(),
             model=value("METACOGNITRON_MODEL", "gpt-6.2-sol"),
             api_key=credential("OPENAI_API_KEY"),
+            openai_cache_header_only=(
+                value("METACOGNITRON_OPENAI_CACHE_HEADER_ONLY", "false").lower() == "true"
+            ),
             google_key=credential("GEMINI_API_KEY", "GOOGLE_API_KEY"),
             openrouter_key=credential("OPENROUTER_API_KEY"),
             model_catalog=(root / value("METACOGNITRON_MODEL_CATALOG", "")).resolve()

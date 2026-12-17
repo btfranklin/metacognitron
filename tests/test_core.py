@@ -1444,3 +1444,121 @@ async def test_repeated_reads_warn_once_without_blocking_or_changing_task(tmp_pa
     assert engine.context.task == "Keep this task protected."
     assert "Repeated inspection" not in engine.context.working
     assert sum(e["kind"] == "loop_warning" for e in engine.store.events()) == 1
+
+
+def near_limit(tmp_path, provider, tools=None):
+    engine = setup(tmp_path, provider, tools, Limits(context_tokens=5000, output_tokens=1024))
+    engine.steer("Keep blue.")
+    # Size the working notes so only removing tool schemas can free enough space.
+    remaining = engine.limits.context_tokens - engine.request_token_estimate()
+    engine.context.working = "e" * ((remaining + 40) * 4)
+    return engine
+
+
+async def test_recovery_keeps_all_input_and_restores_tools_after_edit(tmp_path):
+    edit = ToolCall("edit", "edit_context", {"content": "chosen by model", "expected_revision": 1})
+    provider = FakeProvider([reply("edit", [edit]), reply("done", text="Complete.")])
+    engine = near_limit(tmp_path, provider)
+    original = engine._model_request()
+    assert engine.request_token_estimate(original) > 5000
+    await engine.step()
+    recovery = provider.requests[0]
+    assert [tool["name"] for tool in recovery.tools] == ["edit_context"]
+    assert recovery.input[:len(original.input)] == original.input
+    assert engine.request_token_estimate(recovery) <= 5000
+    assert engine.context.working == "chosen by model"
+    assert engine.context.constraints == ["Keep blue."]
+    await engine.step()
+    assert provider.requests[1].tools == original.tools
+    assert engine.result == "Complete."
+    assert engine.ledger.summary()["calls"] == engine.calls_used == 2
+    assert sum(e["kind"] == "context_recovery" for e in engine.store.events()) == 1
+
+
+async def test_recovery_after_tool_survives_restart_without_repeating_action(tmp_path):
+    tools = FakeTools("immutable result")
+    change = ToolCall("change", "mutate", {"data": "x" * 500})
+    edit = ToolCall("edit", "edit_context", {"content": "kept", "expected_revision": 1})
+    provider = FakeProvider([reply("first", [change]), reply("second", [edit])])
+    engine = near_limit(tmp_path, provider, tools)
+    engine.context.working = engine.context.working[:-1000]
+    await engine.step()
+    assert not engine.done and engine.request_token_estimate() > 5000
+    engine.save_checkpoint()
+    restored = Engine.resume(
+        engine.run_id, engine.agent_id, engine.context.task, provider, engine.store,
+        engine.ledger, tools=tools, token_counter=engine.token_counter,
+    )
+    await restored.step()
+    req = provider.requests[-1]
+    assert [tool["name"] for tool in req.tools] == ["edit_context"]
+    assert req.input[-2:] == engine.tail
+    ref = restored.store.action_records()[0]["artifact"]
+    assert restored.store.read_artifact(ref) == "immutable result"
+    assert ref in str(req.input) and tools.calls == 1
+    assert restored.context.working == "kept" and restored.calls_used == 2
+
+
+@pytest.mark.parametrize("mode", ["wrong_tool", "stale", "batch", "too_large"])
+async def test_recovery_rejects_unsafe_or_ineffective_calls(tmp_path, mode):
+    tools = FakeTools()
+    edit = ToolCall("edit", "edit_context", {
+        "expected_revision": 0 if mode == "stale" else 1,
+        "content": "z" * 22000 if mode == "too_large" else "short",
+    })
+    write = ToolCall("write", "mutate", {})
+    calls = {"batch": [edit, write], "wrong_tool": [write]}.get(mode, [edit])
+    provider = FakeProvider([reply("first", calls)])
+    engine = near_limit(tmp_path, provider, tools)
+    before = engine.context.snapshot()
+    await engine.step()
+    assert engine.done and engine.stop_reason
+    assert engine.context.snapshot() == before
+    assert tools.calls == 0 and engine.calls_used == 1
+    assert await engine.step() is None
+
+
+async def test_recovery_respects_cost_limit_and_final_validation(tmp_path):
+    provider = FakeProvider([reply("first", text="Answer")])
+    engine = near_limit(tmp_path, provider)
+    engine.completion_validator = lambda text: "Need more evidence"
+    await engine.step()
+    assert not engine.done and not engine.result
+    assert any(e["kind"] == "completion_deferred" for e in engine.store.events())
+    engine.limits = Limits(context_tokens=5000, output_tokens=1024, max_cost_usd=Decimal("0.00001"))
+    with pytest.raises(RunLimitError, match="cost limit"):
+        await engine.step()
+    assert len(provider.requests) == 1
+
+
+@pytest.mark.parametrize("cause", ["no_editor", "cost", "calls", "protected"])
+async def test_recovery_does_not_bypass_limits_or_introduce_tools(tmp_path, cause):
+    provider = FakeProvider([])
+    engine = near_limit(tmp_path, provider)
+    if cause == "no_editor":
+        engine._tool_definitions = [
+            item for item in engine._tool_definitions if item["name"] != "edit_context"
+        ]
+        engine.context.working += "x" * 800
+    elif cause == "cost":
+        engine.limits = Limits(
+            context_tokens=5000, output_tokens=1024, max_cost_usd=Decimal("0.00001")
+        )
+    elif cause == "calls":
+        engine.calls_used = engine.limits.max_calls
+    else:
+        engine.steer("Protected" * 2000)
+    before = engine.context.snapshot()
+    with pytest.raises(RunLimitError):
+        await engine.step()
+    assert engine.context.snapshot() == before
+    assert engine.done and not provider.requests
+    assert engine.ledger.summary()["calls"] == 0
+
+
+async def test_recovery_can_finish_instead_of_editing(tmp_path):
+    provider = FakeProvider([reply("finished", text="Already verified.")])
+    engine = near_limit(tmp_path, provider)
+    before = engine.context.snapshot()
+    assert await engine.run() == "Already verified."
+    assert engine.context.snapshot() == before and engine.calls_used == 1

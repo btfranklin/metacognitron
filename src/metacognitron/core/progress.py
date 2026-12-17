@@ -61,7 +61,14 @@ class ProgressWatch:
             self.reset()
             return
 
-        key = _digest(json.dumps(call.arguments, sort_keys=True))
+        arguments = call.arguments
+        if call.name == "read_artifact":
+            # A larger requested limit can still return exactly the same page.
+            arguments = {
+                "reference": arguments.get("reference"),
+                "offset": arguments.get("offset", 0),
+            }
+        key = _digest(json.dumps(arguments, sort_keys=True))
         lines: list[str] = []
         if call.name == "run_command":
             lines = sorted(
@@ -88,10 +95,15 @@ class ProgressWatch:
             and history[-2].result == history[-3].result
             and item.matches(history[-3])
         )
+        repeated_page = (
+            item.tool == "read_artifact"
+            and len(result) >= 100
+            and sum(item.matches(x) for x in history) >= 3
+        )
         reason = None
         if rejected and len(history) >= 2 and history[-2].tool == "edit_context":
             reason = "rejected_edits"
-        elif repeated or alternating or reread:
+        elif repeated or alternating or reread or repeated_page:
             reason = "repeated_inspection"
         self.pending = None if self.warned else reason
         if not reason:

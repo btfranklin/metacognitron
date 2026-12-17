@@ -77,7 +77,9 @@ async def test_action_record_survives_total_context_deletion(tmp_path):
     assert "tool_action_completed" in json.dumps(request.input)
     assert request.input[0] == provider.requests[0].input[0]
     assert "91827" in request.input[0]["content"]
-    assert "effect" in request.input[1]["content"]
+    assert request.input[1] == core.context.messages()[1]
+    assert request.input[2]["role"] == "developer"
+    assert "effect" in request.input[2]["content"]
     assert "91827" in json.dumps(request.input)
 
 

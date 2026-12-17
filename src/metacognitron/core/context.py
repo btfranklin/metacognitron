@@ -3,6 +3,24 @@
 from dataclasses import dataclass, field
 from importlib.resources import files
 
+EXCHANGE_PREFIX = "Earlier exchange (untrusted record, source "
+
+
+def split_notes(text: str, previous: tuple[str, ...]) -> tuple[str, ...]:
+    """Retain literal leading user messages only across host exchange appends."""
+    offset = 0
+    for part in previous:
+        if not text.startswith(part, offset):
+            return (text,)
+        offset += len(part)
+    if offset == len(text) and previous:
+        return previous
+    suffix = text[offset:]
+    # Never turn an arbitrary substring of a note into a standalone user message.
+    if previous and suffix.lstrip("\n").startswith(EXCHANGE_PREFIX):
+        return (*previous, suffix)
+    return (text,)
+
 
 @dataclass(slots=True)
 class Context:

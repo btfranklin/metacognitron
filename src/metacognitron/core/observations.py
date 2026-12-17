@@ -47,5 +47,5 @@ def fit_preview(
             high = middle - 1
     if not low and text:
         # Never send a read instruction that just points back to the unreadable result.
-        return prefix + "[No preview space. Shorten working notes.]"
+        return prefix + "[No preview space. Full result saved.]"
     return preview(low)
