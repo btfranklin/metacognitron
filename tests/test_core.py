@@ -1406,3 +1406,41 @@ async def test_reply_receipt_failure_stops_without_repeating_provider_request(
     assert resumed.done and await resumed.step() is None
     assert len(provider.requests) == 1
     assert engine.ledger.summary(run_id=engine.run_id)["unpriced_calls"] == 0
+
+
+async def test_read_artifact_delivers_text_when_only_reduced_reply_fits(tmp_path):
+    provider = FakeProvider([])
+    engine = setup(tmp_path, provider, limits=Limits(context_tokens=6000, output_tokens=4096))
+    engine.context.working = "w" * 6500
+    text = "The corrected balance is 27. " * 140
+    ref = engine.store.save_artifact(text)
+    provider.replies = [
+        reply("first", [ToolCall("lookup", "read_artifact", {
+            "reference": ref, "offset": 0, "limit": len(text)
+        })]),
+        reply("last", text="Delivered"),
+    ]
+    assert await engine.run() == "Delivered"
+    request = provider.requests[1]
+    assert "The corrected balance is 27." in request.input[-1]["output"]
+    assert 1024 <= request.max_output_tokens < 4096
+    assert engine.request_token_estimate(request) <= 6000
+    assert engine.store.read_artifact(ref, limit=None) == text
+
+
+async def test_repeated_reads_warn_once_without_blocking_or_changing_task(tmp_path):
+    provider = FakeProvider([])
+    engine = setup(tmp_path, provider)
+    ref = engine.store.save_artifact("The corrected balance is 27.")
+    provider.replies = [
+        reply(str(i), [ToolCall(str(i), "read_artifact", {
+            "reference": ref, "offset": 0, "limit": 200
+        })]) for i in range(6)
+    ] + [reply("last", text="Delivered")]
+    assert await engine.run() == "Delivered"
+    assert len(provider.requests) == 7
+    assert [i for i, req in enumerate(provider.requests)
+            if "Repeated inspection" in str(req.input)] == [3]
+    assert engine.context.task == "Keep this task protected."
+    assert "Repeated inspection" not in engine.context.working
+    assert sum(e["kind"] == "loop_warning" for e in engine.store.events()) == 1

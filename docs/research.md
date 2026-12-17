@@ -126,3 +126,20 @@ Each campaign prints its directory under `.metacognitron-experiments/`. Keep tha
 The main comparisons use equal-weight factorial contrasts within each paired block. The report gives means and, with at least five blocks, percentile intervals from 2,000 resamples of whole blocks. It includes failed trials. A single pilot cannot estimate variance. After multiple blocks, the five-point sample estimate uses a normal approximation with 80% power. Treat it as a planning aid. Predeclare the final sample size before inspecting held-out outcomes. Interpret cost per acceptance with the failure rate and quality.
 
 Repeated action fingerprints, command counts, verification keywords and common evidence identifiers are indicators. They cannot establish intent, causality or formal correctness. Review the underlying events before drawing conclusions.
+
+## Replay saved tool observations offline
+
+Run `pdm run python -m experiments.replay DIRECTORY` with one or more direct OpenAI
+pilot directories. The command requires the verified local tokenizer. It reads
+saved artifacts and emits one JSON summary per directory. It makes no provider
+calls and executes no recorded commands.
+
+The replay freezes the preceding history at each recorded request. It fits the
+latest tool result again, checks the context limit and reprices the proposed
+reply against the logged allowance. When the allowance is missing, it uses the
+original request's quote as a conservative ceiling. The replay counts these
+cases separately. It skips batches of tool results and reports the skip count.
+A recovered preview contains a nonempty prefix of the saved text. The report
+distinguishes detected patterns from warnings that fit the request. A replay
+can show what evidence and advice would have reached the model. Only a fresh
+run can tell how the model would have responded.

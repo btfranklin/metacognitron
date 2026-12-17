@@ -9,7 +9,7 @@ import json
 import time
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import replace
+from dataclasses import asdict, replace
 from decimal import Decimal
 from importlib.resources import files
 from typing import Any
@@ -17,6 +17,8 @@ from typing import Any
 from .context import Context
 from .ledger import ExpenseLedger
 from .models import Limits, ModelReply, ModelRequest, ToolCall
+from .observations import fit_preview
+from .progress import ProgressWatch
 from .provider import Provider, ProviderError, ToolRejectedError, ToolSet
 from .store import RunStore
 from .tokenizer import tokenizer_cached
@@ -99,6 +101,7 @@ class Engine:
         self._executing = asyncio.Lock()
         self.calls_used = 0
         self.invalid_edits = 0
+        self._progress = ProgressWatch()
         self.done = False
         self.result: str | None = None
         self.stop_reason: str | None = None
@@ -157,6 +160,7 @@ class Engine:
 
     def steer(self, text: str) -> None:
         self._search_requested = False
+        self._progress.reset()
         self.context.add_constraint(text)
         self.context.revision += 1
         self._record_event("steering", {"text": text, "revision": self.context.revision})
@@ -269,9 +273,32 @@ class Engine:
             )
             if self._can_edit_context():
                 text += prompts.joinpath("budget-edit.md").read_text()
+        if self._progress.pending:
+            text = self._warning_text() + text
         items = request.input.copy()
         items.insert(len(items) - len(self.tail), {"role": "developer", "content": text})
         return replace(request, input=items)
+
+    def _warning_text(self) -> str:
+        name = (
+            "rejected_edits" if self._progress.pending == "rejected_edits"
+            else "repeated_inspection"
+        )
+        return files("metacognitron.core").joinpath(f"prompts/{name}.md").read_text()
+
+    def _consume_warning(self, request: ModelRequest) -> str | None:
+        """Only count warnings that survived context and price checks."""
+        reason = self._progress.pending
+        if reason:
+            notice = request.input[len(request.input) - len(self.tail) - 1]
+            delivered = notice.get("role") == "developer" and notice["content"].startswith(
+                self._warning_text()
+            )
+            self._progress.pending = None
+            if delivered:
+                self._progress.warned = True
+                return reason
+        return None
 
     def request_token_estimate(self, request: ModelRequest | None = None) -> int:
         value = request or self._model_request()
@@ -528,6 +555,8 @@ class Engine:
         self._response_instructions = self._protected_instructions()
         self._search_requested = False
         self.calls_used += 1
+        if warning := self._consume_warning(request):
+            self._record_event("loop_warning", {"request_id": request_id, "reason": warning})
         route = self.model_route(request.model) if self.model_route else None
         self._record_event(
             "model_request",
@@ -683,6 +712,7 @@ class Engine:
             raise RunStoppedError(self.stop_reason) from exc
         self._check_time_limit()
         if not reply.calls:
+            self._progress.reset()
             reason = self.completion_guard() if self.completion_guard is not None else None
             self._check_time_limit()
             if not reason and self.completion_validator is not None:
@@ -766,6 +796,10 @@ class Engine:
                     text = await self._run_tool(call)
                     self._check_time_limit()
                     self._fit_observation(call.id, text)
+                    if len(reply.calls) == 1:
+                        self._progress.observe(call, text)
+                    else:
+                        self._progress.reset()
                 except RunStoppedError:
                     raise
                 except Exception as exc:
@@ -817,27 +851,17 @@ class Engine:
             for value in self.tail
             if value.get("type") == "function_call_output" and value["call_id"] == call_id
         )
-        prefix = f"Saved complete result: {reference}\n"
-        suffix = "\n[Read the saved result for the remaining text.]" if len(text) > 12000 else ""
-        candidate = prefix + text[:12000] + suffix
-        item["output"] = candidate
         request = self._model_request()
-        if self.request_token_estimate(request) <= self.limits.context_tokens - 256:
-            return candidate
-        low, high = 0, min(len(text), 12000)
-        while low < high:
-            middle = (low + high + 1) // 2
-            item["output"] = (
-                prefix + text[:middle] + "\n[Read the saved result for the remaining text.]"
-            )
-            if self.request_token_estimate(request) <= self.limits.context_tokens - 256:
-                low = middle
-            else:
-                high = middle - 1
-        candidate = prefix + text[:low] + "\n[Read the saved result for the remaining text.]"
+        minimum = min(_MIN_REPLY, request.max_output_tokens)
+
+        def remaining(output: str) -> int:
+            item["output"] = output
+            inputs = self.request_token_estimate(request) - request.max_output_tokens
+            return self.limits.context_tokens - inputs
+
+        candidate = fit_preview(text, reference, remaining, request.max_output_tokens, minimum)
         item["output"] = candidate
         estimated = self.request_token_estimate(request)
-        minimum = min(_MIN_REPLY, request.max_output_tokens)
         required = estimated - request.max_output_tokens + minimum
         if required > self.limits.context_tokens and not self.done:
             self.done = True
@@ -1137,6 +1161,7 @@ class Engine:
             "limits": self.limits.snapshot(),
             "calls_used": self.calls_used,
             "invalid_edits": self.invalid_edits,
+            "progress": asdict(self._progress),
             "done": self.done,
             "result": self.result,
             "stop_reason": self.stop_reason,
@@ -1217,6 +1242,7 @@ class Engine:
         engine._tail_route = state.get("tail_route")
         engine.calls_used = int(state.get("calls_used", 0))
         engine.invalid_edits = int(state.get("invalid_edits", 0))
+        engine._progress = ProgressWatch.restore(state.get("progress", {}))
         engine.done = bool(state.get("done", False))
         engine.result = state.get("result")
         engine.stop_reason = state.get("stop_reason")
@@ -1254,6 +1280,7 @@ class Engine:
                 saved_stop_reason = payload["reason"]
             elif event["kind"] == "steering":
                 engine._search_requested = False
+                engine._progress.reset()
                 engine.context.add_constraint(payload["text"])
                 engine.context.revision = int(payload["revision"])
             elif event["kind"] in {

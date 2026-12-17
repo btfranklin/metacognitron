@@ -90,7 +90,21 @@ a full replacement or an exact substring change. It checks the revision, structu
 and full next-request budget. A rejected edit keeps the last valid state.
 The receipt includes the new revision and token estimates. Budget validation uses the
 actual receipt and artifact hash. It does not reserve a temporary full-size tool result.
-Observation fitting builds one request and adjusts its result preview in place.
+The engine saves the full result before fitting a preview. When a full reply would
+hide the evidence, it can use optional reply space for up to 1,024 characters of
+the result. It still reserves the minimum reply and checks price before dispatch.
+If even a partial preview cannot fit, the receipt explains the lack of space.
+
+The engine remembers fingerprints from up to six consecutive single-tool turns.
+It looks for three matching inspections, a pair repeated three times, similar
+commands separated by a read of the first result, or two rejected context edits.
+For commands with different arguments it compares hashes of substantial output
+lines. This heuristic can flag a deliberate recheck. The next affordable resource
+notice can suggest a change of approach. A delivered notice records a
+`loop_warning` event. It leaves tool access and completion rules unchanged.
+A new instruction, an accepted edit, a tool outside the inspection list or a
+batch of calls clears the history. Checkpoints retain the fingerprints and
+pending notice across restarts.
 
 Checkpoints save host rules, protected and working context, the current native exchange,
 counts, elapsed time, run limits, action-result references, and the log position. Large results stay in
